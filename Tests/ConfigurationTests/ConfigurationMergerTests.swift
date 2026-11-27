@@ -1,0 +1,103 @@
+import Foundation
+import Testing
+@testable import RouterCore
+
+@Suite("ConfigurationMerger")
+struct ConfigurationMergerTests {
+    private let idA = UUID(uuidString: "6F1C2D4E-1111-4222-8333-944455556666")!
+    private let idB = UUID(uuidString: "0A0B0C0D-2222-4333-8444-555566667777")!
+
+    @Test func unknownTopLevelKeysAreKept() {
+        let raw: [String: Any] = ["schemaVersion": 1, "note": "keep me", "futureFlag": ["x": 1]]
+        let merged = ConfigurationMerger.merge(AppConfiguration(routingEnabled: false), into: raw)
+
+        #expect(merged["note"] as? String == "keep me")
+        #expect((merged["futureFlag"] as? [String: Any])?["x"] as? Int == 1)
+        #expect(merged["routingEnabled"] as? Bool == false)
+    }
+
+    @Test func knownTopLevelKeysAreOverwrittenFromTypedConfiguration() {
+        let raw: [String: Any] = [
+            "schemaVersion": 1, "routingEnabled": true, "fallbackBrowserIdentifier": "old",
+            "matchAncestorApplications": false, "showNotificationsOnRoutingErrors": true, "rules": [],
+        ]
+        let config = AppConfiguration(
+            routingEnabled: false, fallbackBrowserIdentifier: "com.google.Chrome", matchAncestorApplications: true,
+            showNotificationsOnRoutingErrors: false)
+        let merged = ConfigurationMerger.merge(config, into: raw)
+
+        #expect(merged["schemaVersion"] as? Int == 1)
+        #expect(merged["routingEnabled"] as? Bool == false)
+        #expect(merged["fallbackBrowserIdentifier"] as? String == "com.google.Chrome")
+        #expect(merged["matchAncestorApplications"] as? Bool == true)
+        #expect(merged["showNotificationsOnRoutingErrors"] as? Bool == false)
+        #expect((merged["rules"] as? [Any])?.isEmpty == true)
+    }
+
+    @Test func unknownPerRuleKeysAreKeptMatchedById() {
+        let raw: [String: Any] = ["rules": [
+            ["id": idB.uuidString, "sourceBundleIdentifier": "b", "targetBrowserIdentifier": "t", "comment": "B"],
+            ["id": idA.uuidString.lowercased(), "sourceBundleIdentifier": "a", "targetBrowserIdentifier": "t",
+             "comment": "A"],
+        ]]
+        // Typed order differs from raw order: matching is by id, not position.
+        let config = AppConfiguration(rules: [
+            RoutingRule(id: idA, sourceBundleIdentifier: "a2", targetBrowserIdentifier: "t2", isEnabled: false),
+            RoutingRule(id: idB, sourceBundleIdentifier: "b", targetBrowserIdentifier: "t"),
+        ])
+        let rules = ConfigurationMerger.merge(config, into: raw)["rules"] as? [[String: Any]] ?? []
+
+        #expect(rules.count == 2)
+        #expect(rules[0]["comment"] as? String == "A")
+        #expect(rules[0]["id"] as? String == idA.uuidString)
+        #expect(rules[0]["sourceBundleIdentifier"] as? String == "a2")
+        #expect(rules[0]["targetBrowserIdentifier"] as? String == "t2")
+        #expect(rules[0]["isEnabled"] as? Bool == false)
+        #expect(rules[1]["comment"] as? String == "B")
+    }
+
+    @Test func removedRuleAndItsKeysAreDropped() {
+        let raw: [String: Any] = ["rules": [
+            ["id": idA.uuidString, "sourceBundleIdentifier": "a", "targetBrowserIdentifier": "t", "comment": "A"],
+            ["id": idB.uuidString, "sourceBundleIdentifier": "b", "targetBrowserIdentifier": "t", "comment": "B"],
+        ]]
+        let config = AppConfiguration(rules: [RoutingRule(id: idB, sourceBundleIdentifier: "b", targetBrowserIdentifier: "t")])
+        let rules = ConfigurationMerger.merge(config, into: raw)["rules"] as? [[String: Any]] ?? []
+
+        #expect(rules.count == 1)
+        #expect(rules[0]["comment"] as? String == "B")
+    }
+
+    @Test func newRuleHasOnlyKnownKeys() {
+        let config = AppConfiguration(rules: [RoutingRule(id: idA, sourceBundleIdentifier: "a", targetBrowserIdentifier: "t")])
+        let rules = ConfigurationMerger.merge(config, into: ["rules": []])["rules"] as? [[String: Any]] ?? []
+
+        #expect(Set(rules[0].keys) == ["id", "sourceBundleIdentifier", "targetBrowserIdentifier", "isEnabled"])
+    }
+
+    @Test func nilRawProducesOnlyKnownKeys() {
+        let merged = ConfigurationMerger.merge(.defaults, into: nil)
+        #expect(Set(merged.keys) == [
+            "schemaVersion", "routingEnabled", "fallbackBrowserIdentifier", "matchAncestorApplications",
+            "showNotificationsOnRoutingErrors", "rules",
+        ])
+    }
+
+    @Test func outputIsByteIdenticalToEncoderWhenThereAreNoUnknownKeys() throws {
+        let configs = [
+            AppConfiguration.defaults,
+            AppConfiguration(
+                routingEnabled: false, fallbackBrowserIdentifier: "com.google.Chrome", matchAncestorApplications: true,
+                rules: [
+                    RoutingRule(id: idA, sourceBundleIdentifier: "com.tinyspeck.slackmacgap",
+                                targetBrowserIdentifier: "com.microsoft.edgemac"),
+                    RoutingRule(id: idB, sourceBundleIdentifier: "a/b", targetBrowserIdentifier: "c.d", isEnabled: false),
+                ]),
+        ]
+        for config in configs {
+            let merged = try ConfigurationMerger.data(for: config, mergingInto: nil)
+            let encoded = try ConfigurationStore.encode(config)
+            #expect(String(decoding: merged, as: UTF8.self) == String(decoding: encoded, as: UTF8.self))
+        }
+    }
+}

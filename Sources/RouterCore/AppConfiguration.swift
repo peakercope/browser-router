@@ -1,0 +1,116 @@
+import Foundation
+
+/// Configuration schema v1. Persisted as `config.json` by `ConfigurationStore`.
+public struct AppConfiguration: Codable, Hashable, Sendable {
+    public static let currentSchemaVersion = 1
+    public static let defaultFallbackBrowserIdentifier = "com.apple.Safari"
+
+    public var schemaVersion: Int
+    /// When false, every link goes to the fallback browser.
+    public var routingEnabled: Bool
+    public var fallbackBrowserIdentifier: String
+    /// Opt-in for medium-confidence (parent-process) matches. Off by default.
+    public var matchAncestorApplications: Bool
+    /// Routing failures become actionable notifications when allowed.
+    /// Optional in the file; a missing key means on.
+    public var showNotificationsOnRoutingErrors: Bool
+    public var rules: [RoutingRule]
+
+    public init(
+        schemaVersion: Int = AppConfiguration.currentSchemaVersion,
+        routingEnabled: Bool = true,
+        fallbackBrowserIdentifier: String = AppConfiguration.defaultFallbackBrowserIdentifier,
+        matchAncestorApplications: Bool = false,
+        showNotificationsOnRoutingErrors: Bool = true,
+        rules: [RoutingRule] = []
+    ) {
+        self.schemaVersion = schemaVersion
+        self.routingEnabled = routingEnabled
+        self.fallbackBrowserIdentifier = fallbackBrowserIdentifier
+        self.matchAncestorApplications = matchAncestorApplications
+        self.showNotificationsOnRoutingErrors = showNotificationsOnRoutingErrors
+        self.rules = rules
+    }
+
+    /// First-run defaults: no rules, fallback Safari, routing enabled.
+    public static let defaults = AppConfiguration()
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, routingEnabled, fallbackBrowserIdentifier, matchAncestorApplications
+        case showNotificationsOnRoutingErrors, rules
+    }
+
+    /// Lenient: every missing key takes its default; unknown keys are ignored. Wrong value
+    /// types are still errors, so the store treats such a file as malformed and never overwrites it.
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = AppConfiguration.defaults
+        schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? defaults.schemaVersion
+        routingEnabled = try container.decodeIfPresent(Bool.self, forKey: .routingEnabled) ?? defaults.routingEnabled
+        fallbackBrowserIdentifier = try container.decodeIfPresent(String.self, forKey: .fallbackBrowserIdentifier)
+            ?? defaults.fallbackBrowserIdentifier
+        matchAncestorApplications = try container.decodeIfPresent(Bool.self, forKey: .matchAncestorApplications)
+            ?? defaults.matchAncestorApplications
+        showNotificationsOnRoutingErrors = try container.decodeIfPresent(
+            Bool.self, forKey: .showNotificationsOnRoutingErrors) ?? defaults.showNotificationsOnRoutingErrors
+        rules = try container.decodeIfPresent([RoutingRule].self, forKey: .rules) ?? defaults.rules
+    }
+
+    /// Non-fatal problems shown in the menu. Routing still works; the engine already treats
+    /// a target equal to the router as unavailable and uses the first of duplicate rules.
+    public func validationWarnings(routerBundleIdentifier: String) -> [ConfigurationWarning] {
+        func isRouter(_ id: String) -> Bool { id.caseInsensitiveCompare(routerBundleIdentifier) == .orderedSame }
+
+        var warnings: [ConfigurationWarning] = []
+        if fallbackBrowserIdentifier.isEmpty {
+            warnings.append(.emptyFallback)
+        } else if isRouter(fallbackBrowserIdentifier) {
+            warnings.append(.fallbackIsRouter)
+        }
+
+        var seenSources: Set<String> = []
+        var reportedDuplicates: Set<String> = []
+        for (index, rule) in rules.enumerated() {
+            if rule.sourceBundleIdentifier.isEmpty { warnings.append(.emptySource(ruleIndex: index)) }
+            if rule.targetBrowserIdentifier.isEmpty { warnings.append(.emptyTarget(ruleIndex: index)) }
+            if isRouter(rule.targetBrowserIdentifier) {
+                warnings.append(.ruleTargetsRouter(sourceBundleIdentifier: rule.sourceBundleIdentifier))
+            }
+            guard rule.isEnabled, !rule.sourceBundleIdentifier.isEmpty else { continue }
+            let key = rule.sourceBundleIdentifier.lowercased()
+            if !seenSources.insert(key).inserted, reportedDuplicates.insert(key).inserted {
+                warnings.append(.duplicateRules(sourceBundleIdentifier: rules.first {
+                    $0.isEnabled && $0.sourceBundleIdentifier.lowercased() == key
+                }?.sourceBundleIdentifier ?? rule.sourceBundleIdentifier))
+            }
+        }
+        return warnings
+    }
+}
+
+/// A non-fatal configuration problem.
+public enum ConfigurationWarning: Hashable, Sendable {
+    case duplicateRules(sourceBundleIdentifier: String)
+    case ruleTargetsRouter(sourceBundleIdentifier: String)
+    case emptySource(ruleIndex: Int)
+    case emptyTarget(ruleIndex: Int)
+    case fallbackIsRouter
+    case emptyFallback
+
+    public var message: String {
+        switch self {
+        case let .duplicateRules(source):
+            "Several enabled rules for \(source); the first one is used"
+        case let .ruleTargetsRouter(source):
+            "Rule for \(source) targets Browser Router itself (would loop)"
+        case let .emptySource(index):
+            "Rule \(index + 1) has no sourceBundleIdentifier"
+        case let .emptyTarget(index):
+            "Rule \(index + 1) has no targetBrowserIdentifier"
+        case .fallbackIsRouter:
+            "Fallback browser is Browser Router itself (would loop)"
+        case .emptyFallback:
+            "No fallback browser configured"
+        }
+    }
+}

@@ -1,0 +1,11 @@
+# Build output
+.build/
+build/
+dist/
+.swiftpm/
+*.xcodeproj/
+.DS_Store
+*.local.*
+
+# Internal documents
+docs/*.md
