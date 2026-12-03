@@ -4,7 +4,7 @@
 
 [![CI](https://github.com/peakercope/browser-router/actions/workflows/ci.yml/badge.svg)](https://github.com/peakercope/browser-router/actions/workflows/ci.yml)
 
-A small macOS menu-bar app that opens each link in the browser you choose **for the app the link came from**. For example, links from Slack and VS Code can open in Microsoft Edge while everything else opens in Safari.
+A small macOS menu-bar app that opens each link in the browser you choose **for the app the link came from**. For example, links from Slack and VS Code can open in Firefox while everything else opens in Safari.
 
 <p align="center"><img src="docs/images/menu.png" width="420" alt="The Browser Router menu"></p>
 
@@ -14,8 +14,8 @@ You set Browser Router as your default web browser. When an app opens a link, Br
 
 | Link opened from | Opens in |
 |---|---|
-| Slack | Microsoft Edge |
-| Visual Studio Code | Microsoft Edge |
+| Slack | Firefox |
+| Visual Studio Code | Firefox |
 | Discord | Google Chrome |
 | Telegram | Safari |
 | Any other app | Safari (the fallback) |
@@ -139,13 +139,13 @@ Settings are stored in `~/Library/Application Support/BrowserRouter/config.json`
       "id" : "6F1C2D4E-1111-4222-8333-944455556666",
       "isEnabled" : true,
       "sourceBundleIdentifier" : "com.tinyspeck.slackmacgap",
-      "targetBrowserIdentifier" : "com.microsoft.edgemac"
+      "targetBrowserIdentifier" : "org.mozilla.firefox"
     },
     {
       "id" : "0A0B0C0D-2222-4333-8444-955566667777",
       "isEnabled" : true,
       "sourceBundleIdentifier" : "com.microsoft.VSCode",
-      "targetBrowserIdentifier" : "com.microsoft.edgemac"
+      "targetBrowserIdentifier" : "org.mozilla.firefox"
     }
   ],
   "schemaVersion" : 1,

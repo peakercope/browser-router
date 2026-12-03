@@ -9,7 +9,7 @@ First public release.
 
 ### Added
 
-- Routes each link to a browser chosen **by the app that opened it**. Set Browser Router as the default web browser and add rules such as *Slack → Microsoft Edge*. Links from apps without a rule open in a fallback browser (Safari by default).
+- Routes each link to a browser chosen **by the app that opened it**. Set Browser Router as the default web browser and add rules such as *Slack → Firefox*. Links from apps without a rule open in a fallback browser (Safari by default).
 - Reliable source detection from the sending process of each link request. Rules apply only when the sender is the app itself or a helper inside it. Unknown senders always go to the fallback browser.
 - An optional, less reliable match for programs started by a rule's app, such as `open` in VS Code's terminal. Off by default.
 - Links are passed on unchanged, including query parameters and fragments. Several links at once and HTML files are handled too.
