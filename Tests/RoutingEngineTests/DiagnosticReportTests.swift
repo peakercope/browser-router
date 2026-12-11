@@ -4,6 +4,7 @@ import Testing
 
 private let home = "/Users/tester"
 private let hostMarker = "HOSTMARKER-7f3a.example"
+private let domainMarker = "DOMAINMARKER-2b9d.example"
 
 private let slack = SourceApplication(
     bundleIdentifier: "com.tinyspeck.slackmacgap", name: "Slack", bundlePath: "/Applications/Slack.app", matchedPID: 321)
@@ -25,7 +26,7 @@ private func capture() -> CapturedDetection {
         trace: [ResolutionStep(pid: 321, executablePath: "\(home)/Applications/Slack.app/Contents/MacOS/Slack",
                                runningApplicationBundleID: "com.tinyspeck.slackmacgap", note: "application bundle")],
         resolution: .identified(slack, method: .senderIsApplication, confidence: .high),
-        matchedRuleSource: "com.tinyspeck.slackmacgap", reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
+        matchedRule: .app(sourceBundleIdentifier: "com.tinyspeck.slackmacgap"), reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
 }
 
 private func inputs(
@@ -34,6 +35,7 @@ private func inputs(
         RoutingRule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: "com.example.gone",
                     isEnabled: false),
     ],
+    domainRules: [DomainRule] = [],
     capture: CapturedDetection? = capture(),
     events: [RoutingEvent] = [event()]
 ) -> DiagnosticReport.Inputs {
@@ -47,7 +49,7 @@ private func inputs(
         storeStatus: "loaded",
         configuration: AppConfiguration(
             routingEnabled: true, fallbackBrowserIdentifier: "com.apple.Safari", matchAncestorApplications: false,
-            showNotificationsOnRoutingErrors: true, rules: rules),
+            showNotificationsOnRoutingErrors: true, rules: rules, domainRules: domainRules),
         notificationPermission: "allowed",
         installedIdentifiers: ["com.apple.Safari", "com.microsoft.edgemac"],
         browsers: [.init(name: "Safari", bundleIdentifier: "com.apple.Safari"),
@@ -139,7 +141,7 @@ struct DiagnosticReportTests {
         let unknown = CapturedDetection(
             date: Date(timeIntervalSince1970: 0), inputKind: .link, urlCount: 1, hosts: [hostMarker], senderPID: 5,
             hasAuditToken: false, trace: [], resolution: .unknown(reason: "No app bundle at \(home)/bin/tool"),
-            matchedRuleSource: nil, reason: "unknown source: No app bundle at \(home)/bin/tool",
+            matchedRule: nil, reason: "unknown source: No app bundle at \(home)/bin/tool",
             intendedBrowserIdentifier: "com.apple.Safari")
         let report = DiagnosticReport.make(inputs(capture: unknown))
         #expect(report.contains("~/bin/tool"))
@@ -156,5 +158,46 @@ struct DiagnosticReportTests {
 
     @Test func isDeterministicForFixedInputs() {
         #expect(DiagnosticReport.make(inputs()) == DiagnosticReport.make(inputs()))
+    }
+
+    // MARK: Domain rules (never their domains)
+
+    @Test func domainRulesAreListedWithTargetAndStateButNoDomain() {
+        let report = DiagnosticReport.make(inputs(domainRules: [
+            DomainRule(domain: domainMarker, targetBrowserIdentifier: "com.microsoft.edgemac"),
+            DomainRule(domain: "meet.\(domainMarker)", targetBrowserIdentifier: "com.example.gone", isEnabled: false),
+        ]))
+        #expect(report.contains("""
+            Domain rules (2)
+              1. (domain hidden) → com.microsoft.edgemac, enabled, installed
+              2. (domain hidden) → com.example.gone, disabled, not installed
+            """))
+        #expect(!report.contains(domainMarker))
+    }
+
+    @Test func noDomainRulesShowsNone() {
+        let report = DiagnosticReport.make(inputs(domainRules: []))
+        #expect(report.contains("Domain rules (0)\n  none"))
+    }
+
+    @Test func captureOfADomainRuleShowsItsPositionButNoDomainOrHost() {
+        let domainCapture = CapturedDetection(
+            date: Date(timeIntervalSince1970: 0), inputKind: .link, urlCount: 1, hosts: ["app.\(domainMarker)"],
+            senderPID: 5, hasAuditToken: false, trace: [], resolution: .unknown(reason: "Sender exited"),
+            matchedRule: .domain(position: 2, domain: domainMarker), reason: "domain rule",
+            intendedBrowserIdentifier: "com.microsoft.edgemac")
+        let report = DiagnosticReport.make(inputs(
+            domainRules: [DomainRule(domain: "other.example", targetBrowserIdentifier: "com.apple.Safari"),
+                          DomainRule(domain: domainMarker, targetBrowserIdentifier: "com.microsoft.edgemac")],
+            capture: domainCapture))
+        #expect(report.contains("Matched rule: domain rule 2"))
+        #expect(report.contains("Reason: domain rule"))
+        #expect(!report.contains(domainMarker))
+        #expect(!report.contains("other.example"))
+    }
+
+    @Test func appRuleCaptureIsUnchanged() {
+        let report = DiagnosticReport.make(inputs())
+        #expect(report.contains("Matched rule: com.tinyspeck.slackmacgap\n"))
     }
 }

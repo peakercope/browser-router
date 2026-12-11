@@ -54,10 +54,36 @@ struct ConfigurationMigratorTests {
         }
     }
 
-    @Test func productionHasNoStepsAndCurrentIsOne() {
-        #expect(ConfigurationMigrator.production.currentVersion == 1)
+    @Test func productionIsAtTwoWithOneStepFromTheBaseline() {
+        #expect(AppConfiguration.currentSchemaVersion == 2)
         #expect(ConfigurationMigrator.production.currentVersion == AppConfiguration.currentSchemaVersion)
-        #expect(ConfigurationMigrator.production.steps.isEmpty)
+        #expect(Set(ConfigurationMigrator.production.steps.keys) == [1])
         #expect(ConfigurationMigrator.baselineVersion == 1)
+    }
+
+    @Test func productionStepAddsEmptyDomainRulesAndKeepsEverythingElse() throws {
+        let rule: [String: Any] = ["id": "6F1C2D4E-1111-4222-8333-944455556666", "sourceBundleIdentifier": "a.b",
+                                   "targetBrowserIdentifier": "c.d", "comment": "per-rule"]
+        let migrated = try ConfigurationMigrator.production.migrate(
+            ["schemaVersion": 1, "routingEnabled": false, "rules": [rule], "futureKey": ["nested": true]], from: 1)
+
+        #expect(migrated["schemaVersion"] as? Int == 2)
+        #expect((migrated["domainRules"] as? [Any])?.isEmpty == true)
+        #expect(migrated["routingEnabled"] as? Bool == false)
+        #expect((migrated["futureKey"] as? [String: Bool]) == ["nested": true])
+        let rules = migrated["rules"] as? [[String: Any]]
+        #expect(rules?.count == 1)
+        #expect(rules?.first?["comment"] as? String == "per-rule")
+        #expect(Set(migrated.keys) == ["schemaVersion", "routingEnabled", "rules", "futureKey", "domainRules"])
+    }
+
+    @Test func productionStepKeepsDomainRulesThatAreAlreadyThere() throws {
+        let existing: [[String: Any]] = [["domain": "a.com", "targetBrowserIdentifier": "b", "note": "hand-added"]]
+        let migrated = try ConfigurationMigrator.production.migrate(
+            ["schemaVersion": 1, "domainRules": existing], from: 1)
+
+        let domainRules = migrated["domainRules"] as? [[String: Any]]
+        #expect(domainRules?.count == 1)
+        #expect(domainRules?.first?["note"] as? String == "hand-added")
     }
 }

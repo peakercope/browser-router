@@ -26,7 +26,11 @@ extension RuleEditError {
         case .duplicateSource: "A rule for this application already exists"
         case .targetIsRouter: "Browser Router can't open links itself; choose another browser"
         case .sourceIsRouter: "Browser Router can't be a rule's source application"
-        case .ruleNotFound: "That rule no longer exists; the configuration file was changed"
+        case .ruleNotFound, .domainRuleNotFound: "That rule no longer exists; the configuration file was changed"
+        case .emptyDomain: "Enter a domain"
+        case .invalidDomain:
+            "Enter a domain like example.com. Subdomains are included, so leave out *., https://, the path and the port."
+        case .duplicateDomain: "A rule for this domain already exists"
         }
     }
 }

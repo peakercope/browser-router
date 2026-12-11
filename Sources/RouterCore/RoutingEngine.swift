@@ -2,10 +2,11 @@ import Foundation
 
 /// Decides where a URL should open. Pure: no AppKit, no clocks, no I/O, deterministic.
 ///
-/// Testing showed the Apple Event sender PID identifies the requesting app, but only matches on
-/// the app itself or a helper inside its bundle are trustworthy (high confidence). Parent-process
-/// matches (medium) are opt-in, and unknown/ambiguous sources always use the fallback browser,
-/// so a potentially wrong application rule is never applied silently.
+/// Domain rules come first: they depend only on the link, so they apply whatever the source
+/// resolution. Then app rules: testing showed the Apple Event sender PID identifies the requesting
+/// app, but only matches on the app itself or a helper inside its bundle are trustworthy (high
+/// confidence). Parent-process matches (medium) are opt-in, and unknown/ambiguous sources use the
+/// fallback browser, so a potentially wrong application rule is never applied silently.
 public struct RoutingEngine: Sendable {
     public static let safariBundleIdentifier = "com.apple.Safari"
 
@@ -15,8 +16,10 @@ public struct RoutingEngine: Sendable {
         self.routerBundleIdentifier = routerBundleIdentifier
     }
 
+    /// One decision for the whole event. `urls` are the event's validated URLs.
     public func decide(
         resolution: SourceResolution,
+        urls: [URL],
         configuration: AppConfiguration,
         availability: some BrowserAvailability
     ) -> RoutingDecision {
@@ -27,6 +30,12 @@ public struct RoutingEngine: Sendable {
         }
 
         guard configuration.routingEnabled else { return fallback(.routingDisabled) }
+
+        // An unavailable target gives `browserUnavailable`; it never falls through to app rules.
+        if let rule = Self.domainRule(for: urls, in: configuration.domainRules) {
+            return decision(target: rule.targetBrowserIdentifier, reason: .domainRuleMatched(ruleID: rule.id),
+                            source: source, configuration: configuration, availability: availability)
+        }
 
         switch resolution {
         case let .unknown(reason):
@@ -47,6 +56,31 @@ public struct RoutingEngine: Sendable {
             return decision(target: rule.targetBrowserIdentifier, reason: .ruleMatched(ruleID: rule.id),
                             source: source, configuration: configuration, availability: availability)
         }
+    }
+
+    /// The domain rule that wins for every URL, or `nil`. Each URL's winner is the enabled rule with
+    /// the longest canonical domain covering its host (the first in file order among duplicates).
+    /// `nil` when there are no URLs, when any URL isn't `http`/`https` (HTML files never match) or
+    /// has no valid domain host (IP addresses included), or when the URLs' winners differ.
+    static func domainRule(for urls: [URL], in domainRules: [DomainRule]) -> DomainRule? {
+        let candidates = domainRules.compactMap { rule -> (rule: DomainRule, name: DomainName)? in
+            guard rule.isEnabled, let name = DomainName(rule.domain) else { return nil }
+            return (rule, name)
+        }
+        guard !urls.isEmpty, !candidates.isEmpty else { return nil }
+
+        var winner: DomainRule?
+        for url in urls {
+            guard let scheme = url.scheme?.lowercased(), IncomingURL.webSchemes.contains(scheme),
+                  let host = url.host(percentEncoded: false).flatMap(DomainName.init) else { return nil }
+            var best: (rule: DomainRule, name: DomainName)?
+            for candidate in candidates where candidate.name.covers(host) {
+                if candidate.name.canonical.count > (best?.name.canonical.count ?? -1) { best = candidate }
+            }
+            guard let best, winner == nil || winner?.id == best.rule.id else { return nil }
+            winner = best.rule
+        }
+        return winner
     }
 
     /// What to offer when `intended` can't be used: the fallback browser if usable and different,

@@ -121,6 +121,7 @@ final class AppState: ObservableObject, ConfigurationProviding, RoutingEventReco
         let info = Bundle.main.infoDictionary ?? [:]
         let config = configuration
         let referenced = [config.fallbackBrowserIdentifier] + config.rules.map(\.targetBrowserIdentifier)
+            + config.domainRules.map(\.targetBrowserIdentifier)
         var captured: CapturedDetection?
         if case let .captured(detection) = capture.state { captured = detection }
         #if arch(arm64)

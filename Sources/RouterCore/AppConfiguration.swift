@@ -1,8 +1,8 @@
 import Foundation
 
-/// Configuration schema v1. Persisted as `config.json` by `ConfigurationStore`.
+/// Configuration schema v2 (1.1.0). Persisted as `config.json` by `ConfigurationStore`.
 public struct AppConfiguration: Codable, Hashable, Sendable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
     public static let defaultFallbackBrowserIdentifier = "com.apple.Safari"
 
     public var schemaVersion: Int
@@ -15,6 +15,8 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
     /// Optional in the file; a missing key means on.
     public var showNotificationsOnRoutingErrors: Bool
     public var rules: [RoutingRule]
+    /// Checked before `rules`, for links from any app. Optional in the file; a missing key means none.
+    public var domainRules: [DomainRule]
 
     public init(
         schemaVersion: Int = AppConfiguration.currentSchemaVersion,
@@ -22,7 +24,8 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         fallbackBrowserIdentifier: String = AppConfiguration.defaultFallbackBrowserIdentifier,
         matchAncestorApplications: Bool = false,
         showNotificationsOnRoutingErrors: Bool = true,
-        rules: [RoutingRule] = []
+        rules: [RoutingRule] = [],
+        domainRules: [DomainRule] = []
     ) {
         self.schemaVersion = schemaVersion
         self.routingEnabled = routingEnabled
@@ -30,6 +33,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         self.matchAncestorApplications = matchAncestorApplications
         self.showNotificationsOnRoutingErrors = showNotificationsOnRoutingErrors
         self.rules = rules
+        self.domainRules = domainRules
     }
 
     /// First-run defaults: no rules, fallback Safari, routing enabled.
@@ -37,7 +41,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, routingEnabled, fallbackBrowserIdentifier, matchAncestorApplications
-        case showNotificationsOnRoutingErrors, rules
+        case showNotificationsOnRoutingErrors, rules, domainRules
     }
 
     /// Lenient: every missing key takes its default; unknown keys are ignored. Wrong value
@@ -54,6 +58,7 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
         showNotificationsOnRoutingErrors = try container.decodeIfPresent(
             Bool.self, forKey: .showNotificationsOnRoutingErrors) ?? defaults.showNotificationsOnRoutingErrors
         rules = try container.decodeIfPresent([RoutingRule].self, forKey: .rules) ?? defaults.rules
+        domainRules = try container.decodeIfPresent([DomainRule].self, forKey: .domainRules) ?? defaults.domainRules
     }
 
     /// Non-fatal problems shown in the menu. Routing still works; the engine already treats
@@ -84,6 +89,25 @@ public struct AppConfiguration: Codable, Hashable, Sendable {
                 }?.sourceBundleIdentifier ?? rule.sourceBundleIdentifier))
             }
         }
+
+        var seenDomains: Set<DomainName> = []
+        var reportedDuplicateDomains: Set<DomainName> = []
+        for (index, rule) in domainRules.enumerated() {
+            let name = DomainName(rule.domain)
+            if rule.domain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                warnings.append(.emptyDomain(domainRuleIndex: index))
+            } else if name == nil {
+                warnings.append(.invalidDomain(domainRuleIndex: index))
+            }
+            if rule.targetBrowserIdentifier.isEmpty { warnings.append(.emptyDomainRuleTarget(domainRuleIndex: index)) }
+            if isRouter(rule.targetBrowserIdentifier) { warnings.append(.domainRuleTargetsRouter(domain: rule.domain)) }
+            guard rule.isEnabled, let name else { continue }
+            if !seenDomains.insert(name).inserted, reportedDuplicateDomains.insert(name).inserted {
+                warnings.append(.duplicateDomainRules(domain: domainRules.first {
+                    $0.isEnabled && DomainName($0.domain) == name
+                }?.domain ?? rule.domain))
+            }
+        }
         return warnings
     }
 }
@@ -96,6 +120,13 @@ public enum ConfigurationWarning: Hashable, Sendable {
     case emptyTarget(ruleIndex: Int)
     case fallbackIsRouter
     case emptyFallback
+    /// Domain rules. An empty or invalid domain never matches; the file stays valid.
+    case emptyDomain(domainRuleIndex: Int)
+    case invalidDomain(domainRuleIndex: Int)
+    case emptyDomainRuleTarget(domainRuleIndex: Int)
+    case domainRuleTargetsRouter(domain: String)
+    /// Several enabled domain rules with the same canonical domain; names the first as entered.
+    case duplicateDomainRules(domain: String)
 
     public var message: String {
         switch self {
@@ -111,6 +142,16 @@ public enum ConfigurationWarning: Hashable, Sendable {
             "Fallback browser is Browser Router itself (would loop)"
         case .emptyFallback:
             "No fallback browser configured"
+        case let .emptyDomain(index):
+            "Domain rule \(index + 1) has no domain"
+        case let .invalidDomain(index):
+            "Domain rule \(index + 1) has an invalid domain and never matches"
+        case let .emptyDomainRuleTarget(index):
+            "Domain rule \(index + 1) has no targetBrowserIdentifier"
+        case let .domainRuleTargetsRouter(domain):
+            "Domain rule for \(domain) targets Browser Router itself (would loop)"
+        case let .duplicateDomainRules(domain):
+            "Several enabled domain rules for \(domain); the first one is used"
         }
     }
 }

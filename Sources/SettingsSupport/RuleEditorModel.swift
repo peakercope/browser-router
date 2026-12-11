@@ -61,7 +61,8 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
         editor: any ConfigurationEditing,
         registry: BrowserRegistry,
         applications: ApplicationList,
-        routerBundleIdentifier: String
+        routerBundleIdentifier: String,
+        prefilledSourceBundleIdentifier: String = ""
     ) {
         self.mode = mode
         self.editor = editor
@@ -69,7 +70,10 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
         self.applications = applications
         self.routerBundleIdentifier = routerBundleIdentifier
         browsers = registry.discoverBrowsers()
-        if case let .edit(id) = mode { prefill(id) }
+        switch mode {
+        case .add: sourceBundleIdentifier = prefilledSourceBundleIdentifier  // a Recent shortcut's app
+        case let .edit(id): prefill(id)
+        }
         // Validation depends on the live configuration (duplicates, read-only).
         editor.configurationPublisher
             .sink { [weak self] _ in self?.objectWillChange.send() }

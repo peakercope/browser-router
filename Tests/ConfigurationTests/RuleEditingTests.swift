@@ -204,3 +204,194 @@ struct RuleEditingTests {
         }
     }
 }
+
+private let chrome = "com.google.Chrome"
+
+@Suite("RuleEditing — domain rules")
+struct DomainRuleEditingTests {
+    // MARK: addDomainRule
+
+    @Test func addAppendsEnabledDomainRuleAndReturnsItsID() throws {
+        var config = AppConfiguration(domainRules: [DomainRule(domain: "a.com", targetBrowserIdentifier: edge)])
+        let id = try config.addDomainRule(DomainRuleDraft(domain: "meet.google.com", targetBrowserIdentifier: chrome),
+                                          routerBundleIdentifier: router)
+
+        #expect(config.domainRules.count == 2)
+        #expect(config.domainRules[1].id == id)
+        #expect(config.domainRules[1].domain == "meet.google.com")
+        #expect(config.domainRules[1].targetBrowserIdentifier == chrome)
+        #expect(config.domainRules[1].isEnabled)
+        #expect(config.rules.isEmpty)
+    }
+
+    @Test func addStoresTheTrimmedDomainAsEntered() throws {
+        var config = AppConfiguration()
+        try config.addDomainRule(DomainRuleDraft(domain: "  Bücher.DE. \n", targetBrowserIdentifier: " \(chrome) "),
+                                 routerBundleIdentifier: router)
+        #expect(config.domainRules[0].domain == "Bücher.DE.")
+        #expect(config.domainRules[0].targetBrowserIdentifier == chrome)
+    }
+
+    @Test func addKeepsDraftEnabledState() throws {
+        var config = AppConfiguration()
+        try config.addDomainRule(DomainRuleDraft(domain: "a.com", targetBrowserIdentifier: chrome, isEnabled: false),
+                                 routerBundleIdentifier: router)
+        #expect(config.domainRules[0].isEnabled == false)
+    }
+
+    @Test func addAcceptsSingleLabelDomains() throws {
+        var config = AppConfiguration()
+        try config.addDomainRule(DomainRuleDraft(domain: "localhost", targetBrowserIdentifier: chrome),
+                                 routerBundleIdentifier: router)
+        #expect(config.domainRules.map(\.domain) == ["localhost"])
+    }
+
+    @Test func emptyDomainIsRejected() {
+        var config = AppConfiguration()
+        #expect(throws: RuleEditError.emptyDomain) {
+            try config.addDomainRule(DomainRuleDraft(domain: "   ", targetBrowserIdentifier: chrome),
+                                     routerBundleIdentifier: router)
+        }
+        #expect(config.domainRules.isEmpty)
+    }
+
+    @Test(arguments: ["*.google.com", "https://google.com", "google.com/path", "google.com:443", "127.0.0.1", "[::1]",
+                      "a..b", "exa mple.com"])
+    func invalidDomainIsRejectedWithTheTrimmedText(domain: String) {
+        var config = AppConfiguration()
+        #expect(throws: RuleEditError.invalidDomain(domain)) {
+            try config.addDomainRule(DomainRuleDraft(domain: " \(domain) ", targetBrowserIdentifier: chrome),
+                                     routerBundleIdentifier: router)
+        }
+        #expect(config.domainRules.isEmpty)
+    }
+
+    @Test func emptyTargetIsRejected() {
+        var config = AppConfiguration()
+        #expect(throws: RuleEditError.emptyTarget) {
+            try config.addDomainRule(DomainRuleDraft(domain: "a.com", targetBrowserIdentifier: " "),
+                                     routerBundleIdentifier: router)
+        }
+    }
+
+    @Test func invalidTargetBundleIdentifierIsRejected() {
+        var config = AppConfiguration()
+        #expect(throws: RuleEditError.invalidBundleIdentifier("chrome")) {
+            try config.addDomainRule(DomainRuleDraft(domain: "a.com", targetBrowserIdentifier: "chrome"),
+                                     routerBundleIdentifier: router)
+        }
+    }
+
+    @Test func routerAsTargetIsRejected() {
+        var config = AppConfiguration()
+        #expect(throws: RuleEditError.targetIsRouter) {
+            try config.addDomainRule(DomainRuleDraft(domain: "a.com", targetBrowserIdentifier: router.uppercased()),
+                                     routerBundleIdentifier: router)
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func duplicateDomainIsRejectedByCanonicalFormWhetherEnabledOrNot(_ existingEnabled: Bool) {
+        let existing = DomainRule(domain: "bücher.de", targetBrowserIdentifier: chrome, isEnabled: existingEnabled)
+        var config = AppConfiguration(domainRules: [existing])
+        #expect(throws: RuleEditError.duplicateDomain(existing: existing.id)) {
+            try config.addDomainRule(DomainRuleDraft(domain: "XN--BCHER-KVA.DE.", targetBrowserIdentifier: edge),
+                                     routerBundleIdentifier: router)
+        }
+        #expect(config.domainRules.count == 1)
+    }
+
+    @Test func aSubdomainOfAnExistingRuleIsNotADuplicate() throws {
+        var config = AppConfiguration(domainRules: [DomainRule(domain: "google.com", targetBrowserIdentifier: edge)])
+        try config.addDomainRule(DomainRuleDraft(domain: "meet.google.com", targetBrowserIdentifier: chrome),
+                                 routerBundleIdentifier: router)
+        #expect(config.domainRules.count == 2)
+    }
+
+    @Test func anExistingRuleWithAnInvalidDomainIsNotADuplicate() throws {
+        var config = AppConfiguration(domainRules: [DomainRule(domain: "*.a.com", targetBrowserIdentifier: edge)])
+        try config.addDomainRule(DomainRuleDraft(domain: "a.com", targetBrowserIdentifier: chrome),
+                                 routerBundleIdentifier: router)
+        #expect(config.domainRules.count == 2)
+    }
+
+    // MARK: updateDomainRule
+
+    @Test func updateKeepsIDAndPosition() throws {
+        let first = DomainRule(domain: "a.com", targetBrowserIdentifier: edge)
+        let second = DomainRule(domain: "b.com", targetBrowserIdentifier: edge)
+        var config = AppConfiguration(domainRules: [first, second])
+
+        try config.updateDomainRule(first.id, with: DomainRuleDraft(domain: " c.com ", targetBrowserIdentifier: chrome,
+                                                                    isEnabled: false),
+                                    routerBundleIdentifier: router)
+
+        #expect(config.domainRules.map(\.id) == [first.id, second.id])
+        #expect(config.domainRules[0].domain == "c.com")
+        #expect(config.domainRules[0].targetBrowserIdentifier == chrome)
+        #expect(config.domainRules[0].isEnabled == false)
+    }
+
+    @Test func updateMayRewriteItsOwnDomainInAnotherForm() throws {
+        let rule = DomainRule(domain: "bücher.de", targetBrowserIdentifier: edge)
+        var config = AppConfiguration(domainRules: [rule])
+        try config.updateDomainRule(rule.id, with: DomainRuleDraft(domain: "xn--bcher-kva.de", targetBrowserIdentifier: edge),
+                                    routerBundleIdentifier: router)
+        #expect(config.domainRules[0].domain == "xn--bcher-kva.de")
+    }
+
+    @Test func updateToAnotherRulesDomainIsRejected() {
+        let a = DomainRule(domain: "a.com", targetBrowserIdentifier: edge)
+        let b = DomainRule(domain: "b.com", targetBrowserIdentifier: edge)
+        var config = AppConfiguration(domainRules: [a, b])
+        #expect(throws: RuleEditError.duplicateDomain(existing: a.id)) {
+            try config.updateDomainRule(b.id, with: DomainRuleDraft(domain: "A.COM", targetBrowserIdentifier: edge),
+                                        routerBundleIdentifier: router)
+        }
+        #expect(config.domainRules == [a, b])
+    }
+
+    @Test func updateUnknownDomainRuleThrows() {
+        var config = AppConfiguration()
+        let missing = UUID()
+        #expect(throws: RuleEditError.domainRuleNotFound(missing)) {
+            try config.updateDomainRule(missing, with: DomainRuleDraft(domain: "a.com", targetBrowserIdentifier: edge),
+                                        routerBundleIdentifier: router)
+        }
+    }
+
+    @Test func updateValidatesDraft() {
+        let rule = DomainRule(domain: "a.com", targetBrowserIdentifier: edge)
+        var config = AppConfiguration(domainRules: [rule])
+        #expect(throws: RuleEditError.invalidDomain("https://a.com")) {
+            try config.updateDomainRule(rule.id, with: DomainRuleDraft(domain: "https://a.com", targetBrowserIdentifier: edge),
+                                        routerBundleIdentifier: router)
+        }
+        #expect(config.domainRules == [rule])
+    }
+
+    // MARK: removeDomainRules / setDomainRuleEnabled
+
+    @Test func removeDeletesMultipleDomainRulesAndKeepsOrderOfTheRest() {
+        let domainRules = (0..<4).map { DomainRule(domain: "d\($0).com", targetBrowserIdentifier: edge) }
+        let appRule = RoutingRule(sourceBundleIdentifier: "s.s", targetBrowserIdentifier: edge)
+        var config = AppConfiguration(rules: [appRule], domainRules: domainRules)
+        config.removeDomainRules([domainRules[0].id, domainRules[2].id, appRule.id, UUID()])
+        #expect(config.domainRules.map(\.id) == [domainRules[1].id, domainRules[3].id])
+        #expect(config.rules == [appRule])
+    }
+
+    @Test func setEnabledTogglesOnlyThatDomainRule() throws {
+        let a = DomainRule(domain: "a.com", targetBrowserIdentifier: edge)
+        let b = DomainRule(domain: "b.com", targetBrowserIdentifier: edge)
+        var config = AppConfiguration(domainRules: [a, b])
+        try config.setDomainRuleEnabled(b.id, false)
+        #expect(config.domainRules.map(\.isEnabled) == [true, false])
+    }
+
+    @Test func setEnabledOnUnknownDomainRuleThrows() {
+        var config = AppConfiguration()
+        let missing = UUID()
+        #expect(throws: RuleEditError.domainRuleNotFound(missing)) { try config.setDomainRuleEnabled(missing, true) }
+    }
+}

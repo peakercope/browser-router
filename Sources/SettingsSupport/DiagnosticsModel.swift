@@ -47,7 +47,7 @@ public struct DiagnosticsEventRow: Identifiable, Equatable, Sendable {
     public let hosts: String
 }
 
-/// Backs Settings → Diagnostics: status, Test Source Detection,
+/// Backs Settings → Diagnostics: status, Test Source Detection, Test Rules,
 /// recent events and Copy Diagnostic Report. No SwiftUI; testable with fakes.
 @MainActor
 public final class DiagnosticsModel: ObservableObject {
@@ -58,6 +58,10 @@ public final class DiagnosticsModel: ObservableObject {
     @Published public private(set) var eventRows: [DiagnosticsEventRow] = []
     /// `nil` until the first check finishes.
     @Published public private(set) var notificationPermission: NotificationPermission?
+    /// Whether the Test Rules sheet is shown (view state lives here).
+    @Published public var isRuleTesterPresented = false
+    /// Test Rules…; set by the app's wiring. It holds the tester's URL, which never reaches `diagnostics`.
+    public var ruleTester: RuleTesterModel?
 
     private let diagnostics: any DiagnosticsProviding
     private let editor: any ConfigurationEditing
@@ -116,6 +120,18 @@ public final class DiagnosticsModel: ObservableObject {
 
     public func makeDefault() {
         defaultBrowser.makeRouterDefault()
+    }
+
+    /// Test Rules….
+    public func showRuleTester() {
+        guard ruleTester != nil else { return }
+        isRuleTesterPresented = true
+    }
+
+    /// Done, or the sheet closing any other way: the URL is not kept.
+    public func closeRuleTester() {
+        isRuleTesterPresented = false
+        ruleTester?.dismiss()
     }
 
     public func openNotificationSettings() {
@@ -220,11 +236,20 @@ public final class DiagnosticsModel: ObservableObject {
             DiagnosticsField(label: "Sender PID", value: detection.senderPID.map(String.init) ?? "none"),
             DiagnosticsField(label: "Method", value: method),
             DiagnosticsField(label: "Confidence", value: confidence),
-            DiagnosticsField(label: "Rule", value: detection.matchedRuleSource ?? "none"),
+            DiagnosticsField(label: "Rule", value: Self.ruleText(detection.matchedRule)),
             DiagnosticsField(label: "Browser", value: browser),
             DiagnosticsField(label: "Reason", value: detection.reason),
             DiagnosticsField(label: "Hosts", value: detection.hosts.isEmpty ? "none" : detection.hosts.joined(separator: ", ")),
         ]
+    }
+
+    /// On screen only: the domain is shown here, never in the diagnostic report.
+    private static func ruleText(_ rule: MatchedRule?) -> String {
+        switch rule {
+        case nil: "none"
+        case let .app(source)?: "App: \(source)"
+        case let .domain(_, domain)?: "Domain: \(domain)"
+        }
     }
 
     private func row(for event: RoutingEvent) -> DiagnosticsEventRow {

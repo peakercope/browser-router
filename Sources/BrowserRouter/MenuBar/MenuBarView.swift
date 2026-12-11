@@ -67,11 +67,17 @@ struct MenuBarView: View {
         return messages
     }
 
-    /// Each item opens the Rules tab with that rule selected.
+    /// Domain rules, then app rules, as in Settings. Each item opens the Rules tab with that rule selected.
     private var rulesMenu: some View {
         Menu("Rules") {
-            if state.configuration.rules.isEmpty {
+            if state.configuration.rules.isEmpty, state.configuration.domainRules.isEmpty {
                 Button("No rules — Add Rule…") { showSettings { settings.showAddRule() } }
+            }
+            ForEach(state.configuration.domainRules) { rule in
+                Button(domainRuleLabel(rule)) { showSettings { settings.showDomainRule(rule.id) } }
+            }
+            if !state.configuration.domainRules.isEmpty, !state.configuration.rules.isEmpty {
+                Divider()
             }
             ForEach(state.configuration.rules) { rule in
                 Button(ruleLabel(rule)) { showSettings { settings.showRule(rule.id) } }
@@ -89,6 +95,15 @@ struct MenuBarView: View {
         return "\(mark) \(source) → \(target)\(disabled)"
     }
 
+    /// `✓ meet.google.com → Google Chrome`: the domain as stored, marked like app rules.
+    private func domainRuleLabel(_ rule: DomainRule) -> String {
+        let mark = !state.isInstalled(rule.targetBrowserIdentifier) ? "⚠" : (rule.isEnabled ? "✓" : "–")
+        let domain = rule.domain.isEmpty ? "(no domain)" : rule.domain
+        let target = rule.targetBrowserIdentifier.isEmpty ? "(no target)" : state.name(forBundleIdentifier: rule.targetBrowserIdentifier)
+        let disabled = rule.isEnabled ? "" : "  (disabled)"
+        return "\(mark) \(domain) → \(target)\(disabled)"
+    }
+
     private var recentMenu: some View {
         Menu("Recent") {
             if state.eventLog.events.isEmpty {
@@ -96,7 +111,23 @@ struct MenuBarView: View {
             }
             // The log keeps 50 events for Diagnostics; the menu shows the newest 20, as before.
             ForEach(state.eventLog.events.prefix(20)) { event in
-                Text(Self.label(for: event))
+                recentEntry(event)
+            }
+        }
+    }
+
+    /// An entry with New/Edit Rule items is a submenu under the same label; any other stays a text line.
+    @ViewBuilder
+    private func recentEntry(_ event: RoutingEvent) -> some View {
+        let shortcuts = RecentRuleShortcuts.items(
+            for: event, configuration: state.configuration, routerBundleIdentifier: AppIdentity.bundleIdentifier)
+        if shortcuts.isEmpty {
+            Text(Self.label(for: event))
+        } else {
+            Menu(Self.label(for: event)) {
+                ForEach(shortcuts) { shortcut in
+                    Button(shortcut.title) { showSettings { settings.openRecentShortcut(shortcut.action) } }
+                }
             }
         }
     }

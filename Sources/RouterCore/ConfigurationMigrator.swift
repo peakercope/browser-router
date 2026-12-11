@@ -10,11 +10,20 @@ public struct ConfigurationMigrator: Sendable {
         case stepFailed(from: Int, reason: String)
     }
 
-    /// The first released schema (1.0.0). Files at or below it load as-is.
+    /// The first released schema (1.0.0). A file at or below it is a baseline file: it is
+    /// migrated from the baseline when the current version is above it, and loads as-is otherwise.
     public static let baselineVersion = 1
-    /// Production steps, keyed by the version they upgrade *from*. None exist at 1.0.0.
+    /// Production steps, keyed by the version they upgrade *from*.
     public static let production = ConfigurationMigrator(
-        currentVersion: AppConfiguration.currentSchemaVersion, steps: [:])
+        currentVersion: AppConfiguration.currentSchemaVersion, steps: [1: addDomainRules])
+
+    /// 1 → 2 (1.1.0): adds `"domainRules": []` if the key is missing and keeps everything else,
+    /// unknown keys included.
+    static let addDomainRules: Step = { object in
+        var result = object
+        if result["domainRules"] == nil { result["domainRules"] = [Any]() }
+        return result
+    }
 
     public let currentVersion: Int
     let steps: [Int: Step]
@@ -24,7 +33,7 @@ public struct ConfigurationMigrator: Sendable {
         self.steps = steps
     }
 
-    /// `object` must be at `version`, with baseline < version < currentVersion.
+    /// `object` must be at `version`, with baseline ≤ version < currentVersion.
     /// After each step the object's `schemaVersion` is set to the version that step produces.
     public func migrate(_ object: [String: Any], from version: Int) throws(Failure) -> [String: Any] {
         var result = object

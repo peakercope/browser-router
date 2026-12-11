@@ -5,7 +5,9 @@
 #   P3 memory             phys_footprint < 50 MB at idle and after a 200-link soak; growth ≤ 5 MB
 #   P4 cold launch        sender start → router's "launch requested", max < 1 s over 5 cold runs
 #
-# Links go from the Sender fixture to Recorder A (a rule), so no real browser opens. The user's
+# Links go from the Sender fixture to Recorder A (a rule), so no real browser opens. The config also
+# has a few domain rules (→ Recorder B) that don't cover perf.example, so every decision checks them
+# first; a wrong match would send links to B. The user's
 # config.json is backed up first and restored on exit, like scripts/e2e-matrix.sh. Prints a
 # pass/fail table (also written to build/perf/summary.md) and exits 1 if any budget is missed.
 #
@@ -75,8 +77,12 @@ mkdir -p "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
 if [[ -e $CONFIG ]]; then cp -p "$CONFIG" "$BACKUP"; else : > "$NO_ORIGINAL"; fi
 "$LSREGISTER" -f -R "${FIXTURE_APPS[@]}"
 quit_router
+PERF_DOMAIN_RULES=""
+for d in meet.google.com google.com example.com docs.example.org localhost; do
+  PERF_DOMAIN_RULES+="${PERF_DOMAIN_RULES:+,}{\"domain\":\"$d\",\"targetBrowserIdentifier\":\"$B\",\"isEnabled\":true}"
+done
 # Notifications off: no permission prompt during automated runs.
-print -r -- "{\"schemaVersion\":1,\"routingEnabled\":true,\"fallbackBrowserIdentifier\":\"$B\",\"matchAncestorApplications\":false,\"showNotificationsOnRoutingErrors\":false,\"rules\":[{\"sourceBundleIdentifier\":\"$SENDER_ID\",\"targetBrowserIdentifier\":\"$A\",\"isEnabled\":true}]}" > "$CONFIG"
+print -r -- "{\"schemaVersion\":2,\"routingEnabled\":true,\"fallbackBrowserIdentifier\":\"$B\",\"matchAncestorApplications\":false,\"showNotificationsOnRoutingErrors\":false,\"rules\":[{\"sourceBundleIdentifier\":\"$SENDER_ID\",\"targetBrowserIdentifier\":\"$A\",\"isEnabled\":true}],\"domainRules\":[$PERF_DOMAIN_RULES]}" > "$CONFIG"
 
 typeset -a ROWS
 typeset -i FAILED=0

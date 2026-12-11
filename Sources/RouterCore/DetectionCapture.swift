@@ -1,5 +1,14 @@
 import Foundation
 
+/// The rule that decided a link, as Diagnostics shows it.
+public enum MatchedRule: Sendable, Hashable {
+    /// An app rule, by its source bundle ID.
+    case app(sourceBundleIdentifier: String)
+    /// A domain rule, by its 1-based position in `domainRules`. `domain` (as entered) is shown on
+    /// screen only; the diagnostic report prints the position and never the domain.
+    case domain(position: Int, domain: String)
+}
+
 /// The full detection trace of one link, captured for Settings → Diagnostics.
 ///
 /// Holds hosts (shown in the UI only) but never a full URL. The diagnostic report leaves the
@@ -16,8 +25,8 @@ public struct CapturedDetection: Sendable, Hashable {
     public let trace: [ResolutionStep]
     /// Method, confidence, app name and bundle ID. `nil` when the input was rejected before resolving.
     public let resolution: SourceResolution?
-    /// The source bundle ID of the rule that matched, if one did.
-    public let matchedRuleSource: String?
+    /// The rule that matched, if one did.
+    public let matchedRule: MatchedRule?
     /// The decision reason (`RoutingDecision.Reason.summary`), or why the input was rejected.
     public let reason: String
     /// The browser the engine chose; `nil` for rejected input.
@@ -25,7 +34,7 @@ public struct CapturedDetection: Sendable, Hashable {
 
     public init(
         date: Date, inputKind: RoutingInputKind, urlCount: Int, hosts: [String], senderPID: Int32?,
-        hasAuditToken: Bool, trace: [ResolutionStep], resolution: SourceResolution?, matchedRuleSource: String?,
+        hasAuditToken: Bool, trace: [ResolutionStep], resolution: SourceResolution?, matchedRule: MatchedRule?,
         reason: String, intendedBrowserIdentifier: String?
     ) {
         self.date = date
@@ -36,7 +45,7 @@ public struct CapturedDetection: Sendable, Hashable {
         self.hasAuditToken = hasAuditToken
         self.trace = trace
         self.resolution = resolution
-        self.matchedRuleSource = matchedRuleSource
+        self.matchedRule = matchedRule
         self.reason = reason
         self.intendedBrowserIdentifier = intendedBrowserIdentifier
     }

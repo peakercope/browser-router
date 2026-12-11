@@ -2,8 +2,9 @@ import Foundation
 
 /// Copy Diagnostic Report: plain text for a bug report. Pure and deterministic.
 ///
-/// Contains **no URLs and no hosts**: events and the capture show a host *count*. Every occurrence
-/// of the home folder is replaced with `~`.
+/// Contains **no URLs, no hosts and no domains**: events and the capture show a host *count*, and
+/// domain rules are listed by position as `(domain hidden)`. Every occurrence of the home folder is
+/// replaced with `~`.
 public enum DiagnosticReport {
     public struct DefaultHandler: Sendable, Hashable {
         public let name: String
@@ -107,6 +108,13 @@ public enum DiagnosticReport {
             return "  \(index + 1). \(rule.sourceBundleIdentifier) → \(rule.targetBrowserIdentifier), \(state), \(target)"
         }
 
+        lines += ["", "Domain rules (\(config.domainRules.count))"]
+        lines += config.domainRules.isEmpty ? ["  none"] : config.domainRules.enumerated().map { index, rule in
+            let state = rule.isEnabled ? "enabled" : "disabled"
+            let target = inputs.installedIdentifiers.contains(rule.targetBrowserIdentifier) ? "installed" : "not installed"
+            return "  \(index + 1). (domain hidden) → \(rule.targetBrowserIdentifier), \(state), \(target)"
+        }
+
         lines += ["", "Browsers (\(inputs.browsers.count))"]
         lines += inputs.browsers.isEmpty ? ["  none"] : inputs.browsers.map { "  \($0.name) — \($0.bundleIdentifier)" }
 
@@ -122,14 +130,14 @@ public enum DiagnosticReport {
 
     // MARK: - Sections
 
-    /// Without hosts: only their count.
+    /// Without hosts (only their count) and without the matched domain rule's domain.
     private static func captureLines(_ capture: CapturedDetection) -> [String] {
         var lines = [
             "  Captured: \(timestamp(capture.date))",
             "  Input: \(capture.inputKind.rawValue), URLs: \(capture.urlCount), Hosts: \(capture.hosts.count)",
             "  Sender PID: \(capture.senderPID.map(String.init) ?? "none") (audit token: \(yesNo(capture.hasAuditToken)))",
             "  Resolution: \(resolution(capture.resolution))",
-            "  Matched rule: \(capture.matchedRuleSource ?? "none")",
+            "  Matched rule: \(matchedRule(capture.matchedRule))",
             "  Reason: \(capture.reason)",
             "  Browser: \(capture.intendedBrowserIdentifier ?? "none")",
             "  Trace (\(capture.trace.count))",
@@ -138,6 +146,14 @@ public enum DiagnosticReport {
             "    pid \(step.pid)  \(step.executablePath ?? "-")  \(step.runningApplicationBundleID ?? "-")  \(step.note)"
         }
         return lines
+    }
+
+    private static func matchedRule(_ rule: MatchedRule?) -> String {
+        switch rule {
+        case nil: "none"
+        case let .app(source)?: source
+        case let .domain(position, _)?: "domain rule \(position)"
+        }
     }
 
     private static func resolution(_ resolution: SourceResolution?) -> String {

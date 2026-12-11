@@ -4,9 +4,9 @@ import Testing
 
 @Suite("ConfigurationStore")
 struct ConfigurationStoreTests {
-    @Test func loadsValidV1() throws {
+    @Test func loadsValidV2() throws {
         let temp = TempConfigDirectory()
-        try temp.write(validV1)
+        try temp.write(validV2)
         let store = ConfigurationStore(fileURL: temp.fileURL)
 
         #expect(store.load() == .loaded)
@@ -14,7 +14,29 @@ struct ConfigurationStoreTests {
         #expect(store.configuration.rules.count == 1)
         #expect(store.configuration.rules[0].id == UUID(uuidString: "6F1C2D4E-1111-4222-8333-944455556666"))
         #expect(store.configuration.rules[0].targetBrowserIdentifier == "com.microsoft.edgemac")
-        #expect(try temp.read() == validV1)  // loading never rewrites a valid file
+        #expect(store.configuration.domainRules.map(\.domain) == ["meet.google.com"])
+        #expect(try temp.read() == validV2)  // loading never rewrites a valid file
+        #expect(try temp.contents() == ["config.json"])  // no backup
+    }
+
+    @Test func v1FileIsMigratedToV2WithAByteIdenticalBackup() throws {
+        let temp = TempConfigDirectory()
+        try temp.write(validV1)
+        let store = ConfigurationStore(fileURL: temp.fileURL)
+
+        #expect(store.load() == .migrated(from: 1))
+        #expect(store.isWritable)
+        #expect(store.configuration.schemaVersion == 2)
+        #expect(store.configuration.domainRules.isEmpty)
+        #expect(store.configuration.rules.count == 1)
+        #expect(store.configuration.rules[0].id == UUID(uuidString: "6F1C2D4E-1111-4222-8333-944455556666"))
+        let backup = try Data(contentsOf: temp.directory.appendingPathComponent("config.v1.backup.json"))
+        #expect(backup == Data(validV1.utf8))
+        let saved = try temp.jsonObject()
+        #expect(saved["schemaVersion"] as? Int == 2)
+        #expect((saved["domainRules"] as? [Any])?.isEmpty == true)
+        #expect(try temp.contents() == ["config.json", "config.v1.backup.json"])
+        #expect(ConfigurationStore(fileURL: temp.fileURL).load() == .loaded)  // migrates only once
     }
 
     @Test func saveThenLoadRoundTrips() throws {
@@ -52,7 +74,7 @@ struct ConfigurationStoreTests {
         #expect(store.configuration == .defaults)
         #expect(store.isWritable)
         let object = try temp.jsonObject()
-        #expect(object["schemaVersion"] as? Int == 1)
+        #expect(object["schemaVersion"] as? Int == 2)
         #expect(object["fallbackBrowserIdentifier"] as? String == "com.apple.Safari")
         #expect(object["routingEnabled"] as? Bool == true)
         let attributes = try FileManager.default.attributesOfItem(atPath: temp.directory.path)
@@ -77,7 +99,7 @@ struct ConfigurationStoreTests {
 
     @Test func wrongValueTypeIsMalformed() throws {
         let temp = TempConfigDirectory()
-        try temp.write(#"{"schemaVersion": 1, "rules": "not an array"}"#)
+        try temp.write(#"{"schemaVersion": 2, "rules": "not an array"}"#)
         let store = ConfigurationStore(fileURL: temp.fileURL)
         guard case .malformed = store.load() else { Issue.record("expected malformed"); return }
         #expect(!store.isWritable)
@@ -92,7 +114,7 @@ struct ConfigurationStoreTests {
 
     @Test func malformedOnReloadKeepsLastGoodConfiguration() throws {
         let temp = TempConfigDirectory()
-        try temp.write(validV1)
+        try temp.write(validV2)
         let store = ConfigurationStore(fileURL: temp.fileURL)
         store.load()
         let good = store.configuration
@@ -104,7 +126,7 @@ struct ConfigurationStoreTests {
         #expect(try temp.read() == "{ not json")
 
         // Fixing the file makes it writable again.
-        try temp.write(validV1)
+        try temp.write(validV2)
         #expect(store.load() == .loaded)
         #expect(store.isWritable)
     }
@@ -153,7 +175,7 @@ struct ConfigurationStoreTests {
         try store.update { $0.routingEnabled = false }
 
         let object = try temp.jsonObject()
-        #expect(object["schemaVersion"] as? Int == 1)
+        #expect(object["schemaVersion"] as? Int == 2)
         #expect(object["launchAtLogin"] as? Bool == true)
         #expect(object["theme"] as? String == "dark")
         #expect((object["rules"] as? [[String: Any]])?.first?["comment"] as? String == "v0")
@@ -161,26 +183,28 @@ struct ConfigurationStoreTests {
         #expect(try temp.contents() == ["config.json"])
     }
 
-    @Test func olderIntegerSchemaVersionLoadsAsCurrent() throws {
+    @Test func olderIntegerSchemaVersionIsMigratedAsV1() throws {
         let temp = TempConfigDirectory()
-        try temp.write(#"{"schemaVersion": 0, "fallbackBrowserIdentifier": "com.google.Chrome", "rules": []}"#)
+        let v0File = #"{"schemaVersion": 0, "fallbackBrowserIdentifier": "com.google.Chrome", "rules": []}"#
+        try temp.write(v0File)
         let store = ConfigurationStore(fileURL: temp.fileURL)
 
-        #expect(store.load() == .loaded)
-        #expect(store.configuration.schemaVersion == 1)
+        #expect(store.load() == .migrated(from: 1))
+        #expect(store.configuration.schemaVersion == 2)
         #expect(store.configuration.fallbackBrowserIdentifier == "com.google.Chrome")
-        try store.update { $0.routingEnabled = false }
-        #expect(try temp.jsonObject()["schemaVersion"] as? Int == 1)
-        #expect(try temp.contents() == ["config.json"])
+        #expect(try temp.jsonObject()["schemaVersion"] as? Int == 2)
+        let backup = try Data(contentsOf: temp.directory.appendingPathComponent("config.v1.backup.json"))
+        #expect(backup == Data(v0File.utf8))
+        #expect(try temp.contents() == ["config.json", "config.v1.backup.json"])
     }
 
     @Test func schemaVersionOneAboveCurrentIsReadOnly() throws {
         let temp = TempConfigDirectory()
-        let next = #"{"schemaVersion": 2, "rules": []}"#
+        let next = #"{"schemaVersion": 3, "rules": []}"#
         try temp.write(next)
         let store = ConfigurationStore(fileURL: temp.fileURL)
 
-        #expect(store.load() == .newerVersion(2))
+        #expect(store.load() == .newerVersion(3))
         #expect(!store.isWritable)
         #expect(try temp.read() == next)
     }
@@ -232,7 +256,7 @@ struct ConfigurationStoreTests {
         try store.save(AppConfiguration(routingEnabled: false))
         #expect(store.reloadIfChanged() == false)
 
-        try temp.write(validV1)
+        try temp.write(validV2)
         #expect(store.reloadIfChanged() == true)
         #expect(store.configuration.rules.count == 1)
         #expect(store.reloadIfChanged() == false)
@@ -240,7 +264,7 @@ struct ConfigurationStoreTests {
 
     @Test func fileRemovedAfterLoadIsRecreatedFromLastGoodConfiguration() throws {
         let temp = TempConfigDirectory()
-        try temp.write(validV1)
+        try temp.write(validV2)
         let store = ConfigurationStore(fileURL: temp.fileURL)
         store.load()
         try FileManager.default.removeItem(at: temp.fileURL)
@@ -269,7 +293,7 @@ struct ConfigurationStoreTests {
         let store = ConfigurationStore(fileURL: temp.fileURL)
         store.load()  // defaults, no rules
 
-        try temp.write(validV1)  // hand edit not yet delivered by the watcher
+        try temp.write(validV2)  // hand edit not yet delivered by the watcher
         try store.update { $0.routingEnabled = false }
 
         let reopened = ConfigurationStore(fileURL: temp.fileURL)
@@ -282,7 +306,7 @@ struct ConfigurationStoreTests {
     @Test func updateMutationErrorLeavesFileUntouched() throws {
         struct Refused: Error, Equatable {}
         let temp = TempConfigDirectory()
-        try temp.write(validV1)
+        try temp.write(validV2)
         let store = ConfigurationStore(fileURL: temp.fileURL)
         store.load()
 
@@ -292,7 +316,7 @@ struct ConfigurationStoreTests {
                 throw Refused()
             }
         }
-        #expect(try temp.read() == validV1)
+        #expect(try temp.read() == validV2)
         #expect(store.configuration.routingEnabled == true)
     }
 
@@ -300,7 +324,7 @@ struct ConfigurationStoreTests {
         let temp = TempConfigDirectory()
         try temp.write("""
         {
-          "schemaVersion": 1,
+          "schemaVersion": 2,
           "note": "x",
           "rules": [
             {"id": "6F1C2D4E-1111-4222-8333-944455556666", "sourceBundleIdentifier": "a.b",
@@ -323,7 +347,7 @@ struct ConfigurationStoreTests {
     @Test func rulesWithoutIdKeepTheirKeysByPositionAndGetTheirIdWritten() throws {
         let temp = TempConfigDirectory()
         try temp.write("""
-        {"schemaVersion": 1, "rules": [
+        {"schemaVersion": 2, "rules": [
           {"sourceBundleIdentifier": "a.b", "targetBrowserIdentifier": "t.t", "comment": "first"},
           {"sourceBundleIdentifier": "c.d", "targetBrowserIdentifier": "t.t", "comment": "second"}
         ]}
@@ -338,9 +362,51 @@ struct ConfigurationStoreTests {
         #expect(rules.compactMap { ($0["id"] as? String).flatMap(UUID.init) } == ids)
     }
 
+    @Test func unknownKeysInDomainRulesSurviveLoadUpdateLoad() throws {
+        let temp = TempConfigDirectory()
+        try temp.write("""
+        {
+          "schemaVersion": 2,
+          "rules": [],
+          "domainRules": [
+            {"id": "8D3F4C1E-2B7A-4E7B-9C51-1F0A6B2E9D10", "domain": "meet.google.com",
+             "targetBrowserIdentifier": "com.google.Chrome", "comment": "per-domain-rule"}
+          ]
+        }
+        """)
+        let store = ConfigurationStore(fileURL: temp.fileURL)
+        store.load()
+        try store.update { $0.domainRules[0].isEnabled = false }
+
+        let domainRule = (try temp.jsonObject()["domainRules"] as? [[String: Any]])?.first
+        #expect(domainRule?["comment"] as? String == "per-domain-rule")
+        #expect(domainRule?["isEnabled"] as? Bool == false)
+        let reopened = ConfigurationStore(fileURL: temp.fileURL)
+        #expect(reopened.load() == .loaded)
+        #expect(reopened.configuration.domainRules.first?.isEnabled == false)
+    }
+
+    @Test func domainRulesWithoutIdKeepTheirKeysByPositionAndGetTheirIdWritten() throws {
+        let temp = TempConfigDirectory()
+        try temp.write("""
+        {"schemaVersion": 2, "rules": [], "domainRules": [
+          {"domain": "a.com", "targetBrowserIdentifier": "t.t", "comment": "first"},
+          {"domain": "b.com", "targetBrowserIdentifier": "t.t", "comment": "second"}
+        ]}
+        """)
+        let store = ConfigurationStore(fileURL: temp.fileURL)
+        store.load()
+        let ids = store.configuration.domainRules.map(\.id)
+        try store.update { $0.routingEnabled = false }
+
+        let domainRules = try temp.jsonObject()["domainRules"] as? [[String: Any]] ?? []
+        #expect(domainRules.map { $0["comment"] as? String } == ["first", "second"])
+        #expect(domainRules.compactMap { ($0["id"] as? String).flatMap(UUID.init) } == ids)
+    }
+
     @Test func saveKeepsUnknownKeys() throws {
         let temp = TempConfigDirectory()
-        try temp.write(#"{"schemaVersion": 1, "note": "x", "rules": []}"#)
+        try temp.write(#"{"schemaVersion": 2, "note": "x", "rules": []}"#)
         let store = ConfigurationStore(fileURL: temp.fileURL)
         store.load()
         try store.save(AppConfiguration(routingEnabled: false))
@@ -349,7 +415,7 @@ struct ConfigurationStoreTests {
 
     @Test func updateDoesNotTriggerSelfReload() throws {
         let temp = TempConfigDirectory()
-        try temp.write(#"{"schemaVersion": 1, "note": "x", "rules": []}"#)
+        try temp.write(#"{"schemaVersion": 2, "note": "x", "rules": []}"#)
         let store = ConfigurationStore(fileURL: temp.fileURL)
         store.load()
         try store.update { $0.routingEnabled = false }
@@ -362,8 +428,8 @@ struct ConfigurationStoreTests {
     }
 }
 
-/// The migration cases, with an injected migrator (current 3, steps 1→2 and 2→3).
-/// Production has no steps, so only these tests exercise the upgrade path.
+/// The migration machinery, with an injected migrator (current 3, steps 1→2 and 2→3).
+/// The production step 1 → 2 is covered by `ConfigurationStoreTests` and the format-freeze tests.
 @Suite("ConfigurationStore migration")
 struct ConfigurationStoreMigrationTests {
     static let migrator = ConfigurationMigrator(currentVersion: 3, steps: [
@@ -408,6 +474,37 @@ struct ConfigurationStoreMigrationTests {
         #expect(saved["trail"] as? [String] == ["2→3"])  // only the remaining step ran
         #expect(saved["futureKey"] as? String == "kept")
         #expect(try temp.contents() == ["config.json", "config.v2.backup.json"])
+    }
+
+    @Test func aBaselineFileRunsEveryStepAndIsBackedUpAsV1() throws {
+        let temp = TempConfigDirectory()
+        let v1File = #"{"schemaVersion": 1, "futureKey": "kept", "rules": []}"#
+        try temp.write(v1File)
+        let store = ConfigurationStore(fileURL: temp.fileURL, migrator: Self.migrator)
+
+        #expect(store.load() == .migrated(from: 1))
+        #expect(store.isWritable)
+        #expect(store.configuration.schemaVersion == 3)
+        #expect(try backupText(temp, "config.v1.backup.json") == v1File)  // original bytes
+        let saved = try temp.jsonObject()
+        #expect(saved["schemaVersion"] as? Int == 3)
+        #expect(saved["trail"] as? [String] == ["1→2", "2→3"])
+        #expect(saved["futureKey"] as? String == "kept")
+        #expect(try temp.contents() == ["config.json", "config.v1.backup.json"])
+    }
+
+    @Test func aFileBelowTheBaselineIsTreatedAsV1() throws {
+        let temp = TempConfigDirectory()
+        let v0File = #"{"schemaVersion": 0, "rules": []}"#
+        try temp.write(v0File)
+        let store = ConfigurationStore(fileURL: temp.fileURL, migrator: Self.migrator)
+
+        #expect(store.load() == .migrated(from: 1))
+        #expect(try backupText(temp, "config.v1.backup.json") == v0File)  // original bytes
+        let saved = try temp.jsonObject()
+        #expect(saved["schemaVersion"] as? Int == 3)
+        #expect(saved["trail"] as? [String] == ["1→2", "2→3"])
+        #expect(try temp.contents() == ["config.json", "config.v1.backup.json"])
     }
 
     @Test func migratedStatusHasTheBackupMessage() {
@@ -488,9 +585,7 @@ struct ConfigurationStoreMigrationTests {
     }
 
     @Test(arguments: [
-        (#"{"rules": []}"#, ConfigurationStore.Status.loaded),
-        (#"{"schemaVersion": 0, "rules": []}"#, .loaded),
-        (#"{"schemaVersion": 1, "rules": []}"#, .loaded),
+        (#"{"rules": []}"#, ConfigurationStore.Status.loaded),  // missing counts as current
         (#"{"schemaVersion": 3, "rules": []}"#, .loaded),
         (#"{"schemaVersion": 4, "rules": []}"#, .newerVersion(4)),
         (#"{"schemaVersion": "2", "rules": []}"#, .malformed("schemaVersion must be an integer")),

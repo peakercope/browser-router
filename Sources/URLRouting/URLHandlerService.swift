@@ -67,7 +67,7 @@ public final class URLHandlerService {
             observer?.observe(CapturedDetection(
                 date: now(), inputKind: inputKind, urlCount: event.rawURLs.count, hosts: [],
                 senderPID: event.senderPID, hasAuditToken: event.senderAuditToken != nil, trace: [],
-                resolution: nil, matchedRuleSource: nil, reason: "invalid input: \(reason)",
+                resolution: nil, matchedRule: nil, reason: "invalid input: \(reason)",
                 intendedBrowserIdentifier: nil))
             recorder.record(RoutingEvent(
                 date: now(), sourceName: nil, sourceBundleIdentifier: nil, browserIdentifier: nil,
@@ -80,7 +80,7 @@ public final class URLHandlerService {
 
         let report = resolver.resolveSource(for: event)
         let config = configuration.configuration
-        let decision = engine.decide(resolution: report.resolution, configuration: config, availability: browsers)
+        let decision = engine.decide(resolution: report.resolution, urls: urls, configuration: config, availability: browsers)
         let context = EventContext(
             decision: decision, urls: urls, hosts: urls.map(IncomingURL.redactedHost), inputKind: inputKind,
             urlCount: event.rawURLs.count, detection: .init(senderPID: event.senderPID, resolution: report.resolution),
@@ -89,7 +89,7 @@ public final class URLHandlerService {
         observer?.observe(CapturedDetection(
             date: now(), inputKind: inputKind, urlCount: context.urlCount, hosts: context.hosts,
             senderPID: event.senderPID, hasAuditToken: event.senderAuditToken != nil, trace: report.trace,
-            resolution: report.resolution, matchedRuleSource: Self.matchedRuleSource(of: decision, in: config),
+            resolution: report.resolution, matchedRule: Self.matchedRule(of: decision, in: config),
             reason: decision.reason.summary, intendedBrowserIdentifier: decision.intendedBrowserIdentifier))
 
         return Task { @MainActor [self] in
@@ -176,9 +176,16 @@ public final class URLHandlerService {
         try await launcher.open(context.urls, inBrowser: browser)
     }
 
-    private static func matchedRuleSource(of decision: RoutingDecision, in configuration: AppConfiguration) -> String? {
-        guard case let .ruleMatched(ruleID) = decision.reason else { return nil }
-        return configuration.rules.first { $0.id == ruleID }?.sourceBundleIdentifier
+    private static func matchedRule(of decision: RoutingDecision, in configuration: AppConfiguration) -> MatchedRule? {
+        switch decision.reason {
+        case let .ruleMatched(ruleID):
+            return configuration.rules.first { $0.id == ruleID }.map { .app(sourceBundleIdentifier: $0.sourceBundleIdentifier) }
+        case let .domainRuleMatched(ruleID):
+            guard let index = configuration.domainRules.firstIndex(where: { $0.id == ruleID }) else { return nil }
+            return .domain(position: index + 1, domain: configuration.domainRules[index].domain)
+        default:
+            return nil
+        }
     }
 
 

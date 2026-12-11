@@ -11,7 +11,7 @@ private func detection(_ host: String) -> CapturedDetection {
         resolution: .identified(
             SourceApplication(bundleIdentifier: "a.b", name: "A", bundlePath: "/Applications/A.app", matchedPID: 42),
             method: .senderIsApplication, confidence: .high),
-        matchedRuleSource: "a.b", reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
+        matchedRule: .app(sourceBundleIdentifier: "a.b"), reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
 }
 
 @Suite("DetectionCapture")

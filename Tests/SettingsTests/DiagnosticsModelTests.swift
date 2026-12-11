@@ -1,3 +1,4 @@
+import BrowserSupport
 import Foundation
 import RouterCore
 import Testing
@@ -28,7 +29,8 @@ private let slack = SourceApplication(
     bundleIdentifier: slackID, name: "Slack", bundlePath: "/Applications/Slack.app", matchedPID: 4242)
 
 private func detection(
-    resolution: SourceResolution?, rule: String? = slackID, browser: String? = edgeID, reason: String = "rule"
+    resolution: SourceResolution?, rule: MatchedRule? = .app(sourceBundleIdentifier: slackID), browser: String? = edgeID,
+    reason: String = "rule"
 ) -> CapturedDetection {
     CapturedDetection(
         date: Date(timeIntervalSince1970: 1_800_000_000), inputKind: .link, urlCount: 1,
@@ -38,7 +40,7 @@ private func detection(
                            runningApplicationBundleID: slackID, note: "sender is a regular app"),
             ResolutionStep(pid: 1, executablePath: nil, runningApplicationBundleID: nil, note: "launchd"),
         ],
-        resolution: resolution, matchedRuleSource: rule, reason: reason, intendedBrowserIdentifier: browser)
+        resolution: resolution, matchedRule: rule, reason: reason, intendedBrowserIdentifier: browser)
 }
 
 private func event(
@@ -217,7 +219,7 @@ struct DiagnosticsModelTests {
             "App", "Bundle ID", "Sender PID", "Method", "Confidence", "Rule", "Browser", "Reason", "Hosts",
         ])
         #expect(h.model.captureFields.map(\.value) == [
-            "Slack", slackID, "4242", "senderIsApplication", "high", slackID,
+            "Slack", slackID, "4242", "senderIsApplication", "high", "App: \(slackID)",
             "Microsoft Edge (\(edgeID))", "rule", "example.com, docs.example.com",
         ])
         #expect(h.model.traceRows.map(\.pid) == ["4242", "1"])
@@ -242,6 +244,17 @@ struct DiagnosticsModelTests {
         #expect(values["Rule"] == "none")
         #expect(values["Browser"] == safariID)  // no display name known: the ID
         #expect(values["Reason"] == "unknown source: sender exited")
+    }
+
+    @Test func capturedDomainRuleShowsItsDomainOnScreen() {
+        let h = Harness()
+        h.model.startCapture()
+        h.diagnostics.deliver(detection(
+            resolution: .unknown(reason: "sender exited"), rule: .domain(position: 2, domain: "meet.google.com"),
+            reason: "domain rule"))
+        let values = Dictionary(uniqueKeysWithValues: h.model.captureFields.map { ($0.label, $0.value) })
+        #expect(values["Rule"] == "Domain: meet.google.com")
+        #expect(values["Reason"] == "domain rule")
     }
 
     @Test func capturedRejectedInputIsNotResolved() {
@@ -319,5 +332,64 @@ struct DiagnosticsModelTests {
         var expected = sampleReportInputs()
         expected.notificationPermission = "not checked"
         #expect(h.diagnostics.copied == [DiagnosticReport.make(expected)])
+    }
+}
+
+@MainActor
+@Suite("DiagnosticsModel — Test Rules")
+struct DiagnosticsModelRuleTesterTests {
+    private func tester(_ editor: FakeEditor) -> RuleTesterModel {
+        RuleTesterModel(
+            editor: editor,
+            registry: BrowserRegistry(catalog: FakeCatalog.standard, ownBundleIdentifier: routerID),
+            applications: ApplicationList(scanner: FakeScanner(apps: [])),
+            engine: RoutingEngine(routerBundleIdentifier: routerID))
+    }
+
+    @Test func showRuleTesterPresentsTheSheet() {
+        let h = Harness()
+        h.model.ruleTester = tester(h.editor)
+        #expect(h.model.isRuleTesterPresented == false)
+        h.model.showRuleTester()
+        #expect(h.model.isRuleTesterPresented)
+    }
+
+    @Test func withoutATesterNothingIsPresented() {
+        let h = Harness()
+        h.model.showRuleTester()
+        #expect(h.model.isRuleTesterPresented == false)
+    }
+
+    @Test func closingTheTesterClearsTheURL() {
+        let h = Harness()
+        let tester = tester(h.editor)
+        h.model.ruleTester = tester
+        h.model.showRuleTester()
+        tester.urlText = "https://example.com/private?token=secret"
+        h.model.closeRuleTester()
+        #expect(h.model.isRuleTesterPresented == false)
+        #expect(tester.urlText.isEmpty)
+    }
+
+    @Test func closingTwiceIsHarmless() {
+        let h = Harness()
+        h.model.ruleTester = tester(h.editor)
+        h.model.showRuleTester()
+        h.model.closeRuleTester()
+        h.model.closeRuleTester()  // Done, then the sheet's onDismiss
+        #expect(h.model.isRuleTesterPresented == false)
+    }
+
+    @Test func theTesterNeverReachesTheDiagnosticsProvider() {
+        let h = Harness()
+        let tester = tester(h.editor)
+        h.model.ruleTester = tester
+        h.model.showRuleTester()
+        tester.urlText = "https://example.com/private?token=secret"
+        _ = tester.result
+        h.model.closeRuleTester()
+        #expect(h.diagnostics.recentEvents.isEmpty)
+        #expect(h.diagnostics.copied.isEmpty)
+        #expect(h.editor.updateCount == 0)
     }
 }

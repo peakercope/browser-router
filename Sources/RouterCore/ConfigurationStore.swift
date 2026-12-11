@@ -17,9 +17,10 @@ extension ConfigurationUpdateError: Equatable where MutationError: Equatable {}
 /// Loads and atomically saves `config.json`. Foundation only.
 ///
 /// Data-safety rules: a file that can't be parsed is never overwritten; a file from a newer
-/// version is read-only. A file without `schemaVersion`, or at or below the baseline (v1), is
-/// decoded leniently as the current version. A file between the baseline and the current version
-/// is upgraded by the migrator, after its original bytes are backed up.
+/// version is read-only. A file without `schemaVersion` is decoded leniently as the current
+/// version. A file at or below the baseline (v1) is a baseline file. A file below the current
+/// version is upgraded by the migrator, after its original bytes are backed up as
+/// `config.v<N>.backup.json` (a file below the baseline is backed up as a baseline file).
 /// Not thread-safe: the app uses it from the main actor only.
 public final class ConfigurationStore {
     public enum Status: Equatable, Sendable {
@@ -161,14 +162,16 @@ public final class ConfigurationStore {
             return setStatus(.malformed("schemaVersion must be an integer"))
         }
 
-        let needsMigration = version > ConfigurationMigrator.baselineVersion && version < migrator.currentVersion
+        // A file at or below the baseline is a baseline (v1) file.
+        let fromVersion = max(version, ConfigurationMigrator.baselineVersion)
+        let needsMigration = fromVersion < migrator.currentVersion
         if needsMigration {
             do {
-                object = try migrator.migrate(object, from: version)
+                object = try migrator.migrate(object, from: fromVersion)
             } catch {
                 switch error {
-                case .noStep: return setStatus(.malformed("No upgrade path from v\(version)"))
-                case let .stepFailed(_, reason): return setStatus(.malformed("Upgrade from v\(version) failed: \(reason)"))
+                case .noStep: return setStatus(.malformed("No upgrade path from v\(fromVersion)"))
+                case let .stepFailed(_, reason): return setStatus(.malformed("Upgrade from v\(fromVersion) failed: \(reason)"))
                 }
             }
         }
@@ -180,12 +183,12 @@ public final class ConfigurationStore {
             return setStatus(.newerVersion(version))
         }
 
-        // Missing, at or below the baseline, or migrated: use it as the current version.
+        // Missing, current, or migrated: use it as the current version.
         decoded.schemaVersion = migrator.currentVersion
         configuration = decoded
         rawObject = Self.withRuleIdentifiers(object, from: decoded)
         guard needsMigration else { return setStatus(.loaded) }
-        return saveMigrated(originalData: data, from: version)
+        return saveMigrated(originalData: data, from: fromVersion)
     }
 
     /// The original bytes are backed up first (never overwriting a backup), then the
@@ -230,17 +233,24 @@ public final class ConfigurationStore {
         return version
     }
 
-    /// Raw rules without an `id` got a fresh UUID when decoded. Writing that UUID into the raw
-    /// rule at the same position lets the merger match it, so its extra keys survive.
+    /// Raw rules and domain rules without an `id` got a fresh UUID when decoded. Writing that UUID
+    /// into the raw object at the same position lets the merger match it, so its extra keys survive.
     static func withRuleIdentifiers(_ object: [String: Any], from decoded: AppConfiguration) -> [String: Any] {
-        guard let rawRules = object["rules"] as? [Any], rawRules.count == decoded.rules.count else { return object }
         var result = object
-        result["rules"] = zip(rawRules, decoded.rules).map { raw, rule -> Any in
-            guard var ruleObject = raw as? [String: Any], ruleObject["id"] == nil else { return raw }
-            ruleObject["id"] = rule.id.uuidString
-            return ruleObject
-        }
+        result["rules"] = withIdentifiers(object["rules"], decoded.rules.map(\.id))
+        result["domainRules"] = withIdentifiers(object["domainRules"], decoded.domainRules.map(\.id))
         return result
+    }
+
+    /// `list` with `ids` written into its objects that have no `id`, by position. Unchanged
+    /// (`nil` stays `nil`) unless it is an array with one entry per decoded id.
+    private static func withIdentifiers(_ list: Any?, _ ids: [UUID]) -> Any? {
+        guard let rawList = list as? [Any], rawList.count == ids.count else { return list }
+        return zip(rawList, ids).map { raw, id -> Any in
+            guard var rawObject = raw as? [String: Any], rawObject["id"] == nil else { return raw }
+            rawObject["id"] = id.uuidString
+            return rawObject
+        }
     }
 
     private func decode(_ object: [String: Any]) -> AppConfiguration? {

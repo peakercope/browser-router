@@ -31,6 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let center: any UserNotificationCenter & NotificationPermissionProviding =
             adapter ?? UnavailableNotificationCenter()
         let alert = FailurePrompt()
+        // Real routing and the rule tester share one engine, so they can't disagree.
+        let engine = RoutingEngine(routerBundleIdentifier: AppIdentity.bundleIdentifier)
+        // The rule sheet and the rule tester share one scan of installed apps.
+        let applications = ApplicationList(scanner: ApplicationScanner(ownBundleIdentifier: AppIdentity.bundleIdentifier))
         let notificationPrompt = NotificationFailurePrompt(center: center, alert: alert)
         adapter?.onResponse = { [weak notificationPrompt] response, id in
             notificationPrompt?.handle(response, forID: id)
@@ -38,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let service = URLHandlerService(
             resolver: AppleEventSourceResolver(
                 inspector: LiveProcessInspector(), ownPID: ProcessInfo.processInfo.processIdentifier),
-            engine: RoutingEngine(routerBundleIdentifier: AppIdentity.bundleIdentifier),
+            engine: engine,
             browsers: registry,
             launcher: BrowserLauncher(ownBundleIdentifier: AppIdentity.bundleIdentifier),
             configuration: state,
@@ -56,10 +60,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             loginItem: LoginItemController(),
             notifications: center,
             registry: registry,
-            applications: ApplicationList(scanner: ApplicationScanner(ownBundleIdentifier: AppIdentity.bundleIdentifier)),
+            applications: applications,
             routerBundleIdentifier: AppIdentity.bundleIdentifier)
         self.diagnosticsModel = DiagnosticsModel(
             diagnostics: state, editor: state, defaultBrowser: state, notifications: center)
+        // No recorder, observer, logger or pasteboard: the tested URL goes nowhere.
+        self.diagnosticsModel.ruleTester = RuleTesterModel(
+            editor: state, registry: registry, applications: applications, engine: engine)
         let eventHandler = AppleEventHandler(service: service)
         state.eventHandler = eventHandler
         self.eventHandler = eventHandler

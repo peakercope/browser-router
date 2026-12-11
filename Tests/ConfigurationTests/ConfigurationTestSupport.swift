@@ -47,6 +47,32 @@ let validV1 = """
 }
 """
 
+/// The current format (1.1.0): `validV1` plus one domain rule.
+let validV2 = """
+{
+  "schemaVersion": 2,
+  "routingEnabled": true,
+  "fallbackBrowserIdentifier": "com.apple.Safari",
+  "matchAncestorApplications": false,
+  "rules": [
+    {
+      "id": "6F1C2D4E-1111-4222-8333-944455556666",
+      "sourceBundleIdentifier": "com.tinyspeck.slackmacgap",
+      "targetBrowserIdentifier": "com.microsoft.edgemac",
+      "isEnabled": true
+    }
+  ],
+  "domainRules": [
+    {
+      "id": "8D3F4C1E-2B7A-4E7B-9C51-1F0A6B2E9D10",
+      "domain": "meet.google.com",
+      "targetBrowserIdentifier": "com.google.Chrome",
+      "isEnabled": true
+    }
+  ]
+}
+"""
+
 /// A pre-1.0 configuration, i.e. schema v0 (no `schemaVersion`).
 let agentsV0Example = """
 {

@@ -26,7 +26,7 @@ struct ConfigurationMergerTests {
             showNotificationsOnRoutingErrors: false)
         let merged = ConfigurationMerger.merge(config, into: raw)
 
-        #expect(merged["schemaVersion"] as? Int == 1)
+        #expect(merged["schemaVersion"] as? Int == 2)  // the typed configuration's, over the raw 1
         #expect(merged["routingEnabled"] as? Bool == false)
         #expect(merged["fallbackBrowserIdentifier"] as? String == "com.google.Chrome")
         #expect(merged["matchAncestorApplications"] as? Bool == true)
@@ -56,6 +56,60 @@ struct ConfigurationMergerTests {
         #expect(rules[1]["comment"] as? String == "B")
     }
 
+    @Test func unknownPerDomainRuleKeysAreKeptMatchedById() {
+        let raw: [String: Any] = ["domainRules": [
+            ["id": idB.uuidString, "domain": "b.com", "targetBrowserIdentifier": "t", "comment": "B"],
+            ["id": idA.uuidString.lowercased(), "domain": "a.com", "targetBrowserIdentifier": "t", "comment": "A"],
+        ]]
+        // Typed order differs from raw order: matching is by id, not position.
+        let config = AppConfiguration(domainRules: [
+            DomainRule(id: idA, domain: "a2.com", targetBrowserIdentifier: "t2", isEnabled: false),
+            DomainRule(id: idB, domain: "b.com", targetBrowserIdentifier: "t"),
+        ])
+        let domainRules = ConfigurationMerger.merge(config, into: raw)["domainRules"] as? [[String: Any]] ?? []
+
+        #expect(domainRules.count == 2)
+        #expect(domainRules[0]["comment"] as? String == "A")
+        #expect(domainRules[0]["id"] as? String == idA.uuidString)
+        #expect(domainRules[0]["domain"] as? String == "a2.com")
+        #expect(domainRules[0]["targetBrowserIdentifier"] as? String == "t2")
+        #expect(domainRules[0]["isEnabled"] as? Bool == false)
+        #expect(domainRules[1]["comment"] as? String == "B")
+    }
+
+    @Test func removedDomainRuleAndItsKeysAreDropped() {
+        let raw: [String: Any] = ["domainRules": [
+            ["id": idA.uuidString, "domain": "a.com", "targetBrowserIdentifier": "t", "comment": "A"],
+            ["id": idB.uuidString, "domain": "b.com", "targetBrowserIdentifier": "t", "comment": "B"],
+        ]]
+        let config = AppConfiguration(domainRules: [DomainRule(id: idB, domain: "b.com", targetBrowserIdentifier: "t")])
+        let domainRules = ConfigurationMerger.merge(config, into: raw)["domainRules"] as? [[String: Any]] ?? []
+
+        #expect(domainRules.count == 1)
+        #expect(domainRules[0]["comment"] as? String == "B")
+    }
+
+    @Test func appRulesAndDomainRulesAreMatchedSeparately() {
+        // Same id in both lists (possible only by hand-editing): neither takes the other's keys.
+        let raw: [String: Any] = [
+            "rules": [["id": idA.uuidString, "sourceBundleIdentifier": "a", "targetBrowserIdentifier": "t",
+                       "comment": "app"]],
+            "domainRules": [["id": idA.uuidString, "domain": "a.com", "targetBrowserIdentifier": "t",
+                             "comment": "domain"]],
+        ]
+        let config = AppConfiguration(
+            rules: [RoutingRule(id: idA, sourceBundleIdentifier: "a", targetBrowserIdentifier: "t")],
+            domainRules: [DomainRule(id: idA, domain: "a.com", targetBrowserIdentifier: "t")])
+        let merged = ConfigurationMerger.merge(config, into: raw)
+        let rule = (merged["rules"] as? [[String: Any]])?.first
+        let domainRule = (merged["domainRules"] as? [[String: Any]])?.first
+
+        #expect(rule?["comment"] as? String == "app")
+        #expect(rule?["domain"] == nil)
+        #expect(domainRule?["comment"] as? String == "domain")
+        #expect(domainRule?["sourceBundleIdentifier"] == nil)
+    }
+
     @Test func removedRuleAndItsKeysAreDropped() {
         let raw: [String: Any] = ["rules": [
             ["id": idA.uuidString, "sourceBundleIdentifier": "a", "targetBrowserIdentifier": "t", "comment": "A"],
@@ -79,8 +133,26 @@ struct ConfigurationMergerTests {
         let merged = ConfigurationMerger.merge(.defaults, into: nil)
         #expect(Set(merged.keys) == [
             "schemaVersion", "routingEnabled", "fallbackBrowserIdentifier", "matchAncestorApplications",
-            "showNotificationsOnRoutingErrors", "rules",
+            "showNotificationsOnRoutingErrors", "rules", "domainRules",
         ])
+    }
+
+    @Test func domainRulesAreWrittenFromTheTypedConfigurationWithTheirKnownKeys() {
+        let config = AppConfiguration(domainRules: [
+            DomainRule(id: idA, domain: "meet.google.com", targetBrowserIdentifier: "com.google.Chrome"),
+            DomainRule(id: idB, domain: "example.com", targetBrowserIdentifier: "t", isEnabled: false),
+        ])
+        let domainRules = ConfigurationMerger.merge(config, into: ["domainRules": []])["domainRules"]
+            as? [[String: Any]] ?? []
+
+        #expect(domainRules.count == 2)
+        #expect(Set(domainRules[0].keys) == ["id", "domain", "targetBrowserIdentifier", "isEnabled"])
+        #expect(domainRules[0]["id"] as? String == idA.uuidString)
+        #expect(domainRules[0]["domain"] as? String == "meet.google.com")
+        #expect(domainRules[0]["targetBrowserIdentifier"] as? String == "com.google.Chrome")
+        #expect(domainRules[0]["isEnabled"] as? Bool == true)
+        #expect(domainRules[1]["domain"] as? String == "example.com")
+        #expect(domainRules[1]["isEnabled"] as? Bool == false)
     }
 
     @Test func outputIsByteIdenticalToEncoderWhenThereAreNoUnknownKeys() throws {
@@ -92,6 +164,10 @@ struct ConfigurationMergerTests {
                     RoutingRule(id: idA, sourceBundleIdentifier: "com.tinyspeck.slackmacgap",
                                 targetBrowserIdentifier: "com.microsoft.edgemac"),
                     RoutingRule(id: idB, sourceBundleIdentifier: "a/b", targetBrowserIdentifier: "c.d", isEnabled: false),
+                ],
+                domainRules: [
+                    DomainRule(id: idA, domain: "bücher.de/x", targetBrowserIdentifier: "com.google.Chrome"),
+                    DomainRule(id: idB, domain: "", targetBrowserIdentifier: "c.d", isEnabled: false),
                 ]),
         ]
         for config in configs {

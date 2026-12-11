@@ -28,12 +28,13 @@ private struct Harness {
     init(
         resolution: SourceResolution = .identified(slack, method: .senderIsApplication, confidence: .high),
         rules: [RoutingRule] = [RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edge)],
+        domainRules: [DomainRule] = [],
         installed: [String: String] = [safari: "Safari", edge: "Microsoft Edge"],
         choice: FailurePromptChoice = .cancel
     ) {
         resolver = FakeResolver(resolution)
         prompter = FakePrompter(choice: choice)
-        configuration = FakeConfiguration(AppConfiguration(rules: rules))
+        configuration = FakeConfiguration(AppConfiguration(rules: rules, domainRules: domainRules))
         service = URLHandlerService(
             resolver: resolver, engine: RoutingEngine(routerBundleIdentifier: router),
             browsers: FakeDirectory(installed: installed), launcher: launcher,
@@ -326,7 +327,7 @@ struct URLHandlerServiceTests {
         #expect(captured?.hasAuditToken == false)
         #expect(captured?.trace == [step])
         #expect(captured?.resolution == .identified(slack, method: .senderIsApplication, confidence: .high))
-        #expect(captured?.matchedRuleSource == slackID)
+        #expect(captured?.matchedRule == .app(sourceBundleIdentifier: slackID))
         #expect(captured?.reason == "rule")
         #expect(captured?.intendedBrowserIdentifier == edge)
         #expect(!String(describing: observed).contains("SECRET"))
@@ -343,7 +344,7 @@ struct URLHandlerServiceTests {
         let h = Harness(resolution: .unknown(reason: "Sender exited"))
         h.service.handle(h.event(["https://example.com"]))?.cancel()
         let captured = h.observer.observed.first
-        #expect(captured?.matchedRuleSource == nil)
+        #expect(captured?.matchedRule == nil)
         #expect(captured?.reason == "unknown source: Sender exited")
         #expect(captured?.intendedBrowserIdentifier == safari)
     }
@@ -425,5 +426,114 @@ struct URLHandlerServiceTests {
         #expect(launcher.calls.isEmpty)
         #expect(pasteboard.copied.isEmpty)
         #expect(center.removed.contains(center.posted[0].id))
+    }
+}
+
+/// Domain rules at the event level: one decision and one launch per event (D4).
+@Suite("URLHandlerService — domain rules")
+@MainActor
+struct URLHandlerServiceDomainRuleTests {
+    static let chrome = "com.google.Chrome"
+    static let installed = [safari: "Safari", edge: "Microsoft Edge", chrome: "Google Chrome"]
+    let meet = DomainRule(domain: "meet.google.com", targetBrowserIdentifier: Self.chrome)
+    let google = DomainRule(domain: "google.com", targetBrowserIdentifier: safari)
+
+    @Test func unknownSenderWithADomainRuleOpensInTheRulesBrowser() async {
+        let h = Harness(resolution: .unknown(reason: "Sender exited"), domainRules: [meet], installed: Self.installed)
+        await h.handle(["https://meet.google.com/abc?token=SECRET"])
+
+        #expect(h.launcher.calls == [.init(urls: [URL(string: "https://meet.google.com/abc?token=SECRET")!],
+                                           browser: Self.chrome)])
+        let event = h.recorder.events.first
+        #expect(h.recorder.events.count == 1)
+        #expect(event?.outcome == .opened)
+        #expect(event?.reason == "domain rule")
+        #expect(event?.sourceName == nil)
+        #expect(event?.sourceBundleIdentifier == nil)
+        #expect(event?.browserName == "Google Chrome")
+        #expect(event?.hosts == ["meet.google.com"])
+        #expect(!String(describing: h.recorder.events).contains("SECRET"))
+    }
+
+    @Test func domainRuleBeatsTheSendersAppRule() async {
+        let h = Harness(domainRules: [meet], installed: Self.installed)  // Slack → Edge app rule
+        await h.handle(["https://meet.google.com/abc"])
+        #expect(h.launcher.calls.first?.browser == Self.chrome)
+        #expect(h.recorder.events.first?.reason == "domain rule")
+        #expect(h.recorder.events.first?.sourceName == "Slack")
+    }
+
+    @Test func severalURLsWithTheSameDomainRuleOpenTogetherInItsBrowser() async {
+        let h = Harness(domainRules: [meet], installed: Self.installed)
+        await h.handle(["https://meet.google.com/a", "https://meet.google.com/b"])
+        #expect(h.launcher.calls.count == 1)
+        #expect(h.launcher.calls.first?.urls.count == 2)
+        #expect(h.launcher.calls.first?.browser == Self.chrome)
+        #expect(h.recorder.events.first?.reason == "domain rule")
+    }
+
+    @Test func mixedURLsOpenTogetherByTheAppRule() async {
+        let h = Harness(domainRules: [meet], installed: Self.installed)
+        await h.handle(["https://meet.google.com/a", "https://example.com/b"])
+        #expect(h.launcher.calls.count == 1)
+        #expect(h.launcher.calls.first?.urls.count == 2)
+        #expect(h.launcher.calls.first?.browser == edge)
+        #expect(h.recorder.events.first?.reason == "rule")
+    }
+
+    @Test func urlsWithTwoDifferentDomainRulesOpenTogetherByTheAppRule() async {
+        let h = Harness(domainRules: [meet, google], installed: Self.installed)
+        await h.handle(["https://meet.google.com/a", "https://docs.google.com/b"])
+        #expect(h.launcher.calls.count == 1)
+        #expect(h.launcher.calls.first?.urls.count == 2)
+        #expect(h.launcher.calls.first?.browser == edge)
+        #expect(h.recorder.events.first?.reason == "rule")
+    }
+
+    @Test func mixedURLsFromAnUnknownSenderGoToTheFallback() async {
+        let h = Harness(resolution: .unknown(reason: "Sender exited"), domainRules: [meet], installed: Self.installed)
+        await h.handle(["https://meet.google.com/a", "https://example.com/b"])
+        #expect(h.launcher.calls.count == 1)
+        #expect(h.launcher.calls.first?.browser == safari)
+        #expect(h.recorder.events.first?.reason == "unknown source: Sender exited")
+    }
+
+    @Test func rejectedURLsDoNotCountForTheDomainDecision() async {
+        let h = Harness(resolution: .unknown(reason: "Sender exited"), domainRules: [meet], installed: Self.installed)
+        await h.handle(["javascript:alert(1)", "https://meet.google.com/a"])
+        #expect(h.launcher.calls.first?.urls == [URL(string: "https://meet.google.com/a")!])
+        #expect(h.launcher.calls.first?.browser == Self.chrome)
+        #expect(h.recorder.events.first?.reason == "domain rule")
+    }
+
+    @Test func missingDomainRuleBrowserPromptsAndNeverUsesTheAppRule() async {
+        let h = Harness(domainRules: [meet])  // Chrome not installed; Slack → Edge app rule exists
+        await h.handle(["https://meet.google.com/abc"])
+        #expect(h.launcher.calls.isEmpty)
+        #expect(h.prompter.shown.first?.kind == .unavailable)
+        #expect(h.prompter.shown.first?.intendedBrowserName == Self.chrome)
+        #expect(h.recorder.events.first?.reason == "domain rule")
+    }
+
+    @Test func htmlFileEventsAreUnchangedByDomainRules() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("URLHandler-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let html = dir.appendingPathComponent("page.html")
+        try Data("<html/>".utf8).write(to: html)
+        let local = DomainRule(domain: "localhost", targetBrowserIdentifier: Self.chrome)
+
+        let h = Harness(domainRules: [local], installed: Self.installed)
+        await h.handle([html.absoluteString], kind: .openDocuments)
+        #expect(h.launcher.calls.first?.urls == [html])
+        #expect(h.launcher.calls.first?.browser == edge)
+        #expect(h.recorder.events.first?.reason == "rule")
+    }
+
+    @Test func observerGetsTheDomainRulesPositionAndDomain() {
+        let h = Harness(domainRules: [google, meet], installed: Self.installed)
+        h.service.handle(h.event(["https://meet.google.com/abc"]))?.cancel()
+        let captured = h.observer.observed.first
+        #expect(captured?.matchedRule == .domain(position: 2, domain: "meet.google.com"))
+        #expect(captured?.reason == "domain rule")
     }
 }

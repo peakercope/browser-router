@@ -22,6 +22,19 @@ public struct RuleRow: Identifiable, Equatable, Sendable {
     public let warning: String?
 }
 
+/// One row of the Domains table.
+public struct DomainRuleRow: Identifiable, Equatable, Sendable {
+    public let id: DomainRule.ID
+    /// As stored in the configuration file.
+    public let domain: String
+    public let targetBundleIdentifier: String
+    public let targetOptions: [BrowserChoice]
+    public let isEnabled: Bool
+    public let isTargetInstalled: Bool
+    /// ⚠ help text: configuration warnings and installation checks; `nil` when all is well.
+    public let warning: String?
+}
+
 /// Backs both Settings tabs. Views bind to its published state and call its intents; they
 /// never mutate configuration directly.
 @MainActor
@@ -31,9 +44,14 @@ public final class SettingsModel: ObservableObject {
     @Published public var selectedRuleIDs: Set<RoutingRule.ID> = []
     /// The Add/Edit sheet, when shown.
     @Published public var ruleEditor: RuleEditorModel?
+    /// The Domains table selection.
+    @Published public var selectedDomainRuleIDs: Set<DomainRule.ID> = []
+    /// The Add/Edit Domain Rule sheet, when shown.
+    @Published public var domainRuleEditor: DomainRuleEditorModel?
 
     @Published public private(set) var configuration: AppConfiguration
     @Published public private(set) var rows: [RuleRow] = []
+    @Published public private(set) var domainRows: [DomainRuleRow] = []
     @Published public private(set) var fallbackOptions: [BrowserChoice] = []
     @Published public private(set) var isEditable: Bool
     @Published public private(set) var banner: String?
@@ -240,6 +258,46 @@ public final class SettingsModel: ObservableObject {
         ruleEditor = nil
     }
 
+    // MARK: - Domain rules intents
+
+    public func setDomainRuleEnabled(_ id: DomainRule.ID, _ enabled: Bool) {
+        perform { config throws(RuleEditError) in try config.setDomainRuleEnabled(id, enabled) }
+    }
+
+    /// Inline target picker. Domain and enabled state are kept.
+    public func setDomainRuleTarget(_ id: DomainRule.ID, _ target: String) {
+        let router = routerBundleIdentifier
+        perform { config throws(RuleEditError) in
+            guard let rule = config.domainRules.first(where: { $0.id == id }) else { throw .domainRuleNotFound(id) }
+            try config.updateDomainRule(id, with: DomainRuleDraft(
+                domain: rule.domain, targetBrowserIdentifier: target, isEnabled: rule.isEnabled),
+                routerBundleIdentifier: router)
+        }
+    }
+
+    /// Other… in a domain rule's target picker.
+    public func setDomainRuleTarget(_ id: DomainRule.ID, applicationAt url: URL) {
+        guard let target = bundleIdentifier(ofApplicationAt: url) else { return }
+        setDomainRuleTarget(id, target)
+    }
+
+    public func deleteDomainRules(_ ids: Set<DomainRule.ID>) {
+        guard perform({ config in config.removeDomainRules(ids) }) else { return }
+        selectedDomainRuleIDs.subtract(ids)
+    }
+
+    public func addDomainRule() {
+        presentDomainRuleEditor(.add)
+    }
+
+    public func editDomainRule(_ id: DomainRule.ID) {
+        presentDomainRuleEditor(.edit(id))
+    }
+
+    public func dismissDomainRuleEditor() {
+        domainRuleEditor = nil
+    }
+
     // MARK: - Menu deep links
 
     /// Edit Rules….
@@ -253,6 +311,29 @@ public final class SettingsModel: ObservableObject {
         selectedRuleIDs = [id]
     }
 
+    /// Clicking a domain rule in the menu's Rules submenu: Rules tab with that rule selected.
+    public func showDomainRule(_ id: DomainRule.ID) {
+        selectedTab = .rules
+        selectedDomainRuleIDs = [id]
+    }
+
+    /// A Recent entry's New/Edit Rule item: Rules tab with that sheet, prefilled and not saved.
+    /// Read-only: only the tab, as for "No rules — Add Rule…".
+    public func openRecentShortcut(_ action: RecentRuleShortcut.Action) {
+        selectedTab = .rules
+        ruleEditor = nil
+        domainRuleEditor = nil
+        guard isEditable else { return }
+        switch action {
+        case let .newAppRule(source): presentRuleEditor(.add, prefilledSource: source)
+        case let .editAppRule(id): presentRuleEditor(.edit(id))
+        case let .newDomainRule(domain):
+            presentDomainRuleEditor(.add)
+            domainRuleEditor?.domain = domain
+        case let .editDomainRule(id): presentDomainRuleEditor(.edit(id))
+        }
+    }
+
     /// "No rules — Add Rule…": Rules tab with the Add sheet, unless the file is read-only.
     public func showAddRule() {
         selectedTab = .rules
@@ -261,10 +342,15 @@ public final class SettingsModel: ObservableObject {
 
     // MARK: - Private
 
-    private func presentRuleEditor(_ mode: RuleEditorModel.Mode) {
+    private func presentRuleEditor(_ mode: RuleEditorModel.Mode, prefilledSource: String = "") {
         ruleEditor = RuleEditorModel(
             mode: mode, editor: editor, registry: registry, applications: applications,
-            routerBundleIdentifier: routerBundleIdentifier)
+            routerBundleIdentifier: routerBundleIdentifier, prefilledSourceBundleIdentifier: prefilledSource)
+    }
+
+    private func presentDomainRuleEditor(_ mode: DomainRuleEditorModel.Mode) {
+        domainRuleEditor = DomainRuleEditorModel(
+            mode: mode, editor: editor, registry: registry, routerBundleIdentifier: routerBundleIdentifier)
     }
 
     /// Runs a mutation through the editor. Read-only: no-op with a message.
@@ -309,6 +395,10 @@ public final class SettingsModel: ObservableObject {
         let warnings = configuration.validationWarnings(routerBundleIdentifier: routerBundleIdentifier)
         rows = configuration.rules.enumerated().map { index, rule in makeRow(rule, index: index, warnings: warnings) }
         selectedRuleIDs.formIntersection(rows.map(\.id))
+        domainRows = configuration.domainRules.enumerated().map { index, rule in
+            makeDomainRow(rule, index: index, warnings: warnings)
+        }
+        selectedDomainRuleIDs.formIntersection(domainRows.map(\.id))
     }
 
     private func makeRow(_ rule: RoutingRule, index: Int, warnings: [ConfigurationWarning]) -> RuleRow {
@@ -320,6 +410,7 @@ public final class SettingsModel: ObservableObject {
             case let .ruleTargetsRouter(id): same(id, source)
             case let .emptySource(i), let .emptyTarget(i): i == index
             case .fallbackIsRouter, .emptyFallback: false
+            case .emptyDomain, .invalidDomain, .emptyDomainRuleTarget, .domainRuleTargetsRouter, .duplicateDomainRules: false
             }
         }.map(\.message)
         if !isTargetInstalled, !rule.targetBrowserIdentifier.isEmpty, !same(rule.targetBrowserIdentifier, routerBundleIdentifier) {
@@ -334,6 +425,30 @@ public final class SettingsModel: ObservableObject {
             targetOptions: options(current: rule.targetBrowserIdentifier),
             isEnabled: rule.isEnabled,
             isSourceInstalled: registry.isInstalled(bundleIdentifier: source),
+            isTargetInstalled: isTargetInstalled,
+            warning: messages.isEmpty ? nil : messages.joined(separator: "\n"))
+    }
+
+    private func makeDomainRow(_ rule: DomainRule, index: Int, warnings: [ConfigurationWarning]) -> DomainRuleRow {
+        let isTargetInstalled = registry.isInstalled(bundleIdentifier: rule.targetBrowserIdentifier)
+        let name = DomainName(rule.domain)
+        var messages = warnings.filter { warning in
+            switch warning {
+            case let .duplicateDomainRules(domain): rule.isEnabled && name != nil && DomainName(domain) == name
+            case let .domainRuleTargetsRouter(domain): domain == rule.domain && same(rule.targetBrowserIdentifier, routerBundleIdentifier)
+            case let .emptyDomain(i), let .invalidDomain(i), let .emptyDomainRuleTarget(i): i == index
+            case .duplicateRules, .ruleTargetsRouter, .emptySource, .emptyTarget, .fallbackIsRouter, .emptyFallback: false
+            }
+        }.map(\.message)
+        if !isTargetInstalled, !rule.targetBrowserIdentifier.isEmpty, !same(rule.targetBrowserIdentifier, routerBundleIdentifier) {
+            messages.append("\(rule.targetBrowserIdentifier) is not installed; links use the fallback browser")
+        }
+        return DomainRuleRow(
+            id: rule.id,
+            domain: rule.domain,
+            targetBundleIdentifier: rule.targetBrowserIdentifier,
+            targetOptions: options(current: rule.targetBrowserIdentifier),
+            isEnabled: rule.isEnabled,
             isTargetInstalled: isTargetInstalled,
             warning: messages.isEmpty ? nil : messages.joined(separator: "\n"))
     }
