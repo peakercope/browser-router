@@ -8,4 +8,4 @@ dist/
 *.local.*
 
 # Internal documents
-docs/*.md
+docs/**/*.md
