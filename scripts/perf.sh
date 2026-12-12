@@ -52,9 +52,11 @@ print "==> Building and installing (scripts/install.sh)"
 STREAM_PID=""
 quit_router() {
   osascript -e "tell application id \"$ROUTER_ID\" to quit" >/dev/null 2>&1
-  for _ in {1..20}; do pgrep -x BrowserRouter >/dev/null || return 0; sleep 0.25; done
-  pkill -x BrowserRouter 2>/dev/null
-  sleep 0.5
+  for _ in {1..20}; do pgrep -x BrowserRouter >/dev/null || break; sleep 0.25; done
+  if pgrep -x BrowserRouter >/dev/null; then pkill -x BrowserRouter 2>/dev/null; sleep 0.5; fi
+  # The process can be gone before LaunchServices records the exit (about 30 ms). A link sent in that
+  # window goes to the dead process and its launch fails, so wait until LaunchServices drops the app.
+  for _ in {1..100}; do [[ -z $(lsappinfo find bundleid=$ROUTER_ID) ]] && return 0; sleep 0.05; done
 }
 
 cleanup() {
