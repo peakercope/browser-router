@@ -1,12 +1,22 @@
 import Foundation
 
-/// The rule that decided a link, as Diagnostics shows it.
+/// The rule that decided a link, as Diagnostics shows it: its kind and its 1-based position in
+/// `routingRules`. The site (as entered) is shown on screen only; the diagnostic report prints the
+/// position and never the site.
 public enum MatchedRule: Sendable, Hashable {
-    /// An app rule, by its source bundle ID.
-    case app(sourceBundleIdentifier: String)
-    /// A domain rule, by its 1-based position in `domainRules`. `domain` (as entered) is shown on
-    /// screen only; the diagnostic report prints the position and never the domain.
+    /// A rule for an app, on any website.
+    case app(position: Int, sourceBundleIdentifier: String)
+    /// A rule for a site, from any app.
     case domain(position: Int, domain: String)
+    /// A rule for an app and a site.
+    case appAndDomain(position: Int, sourceBundleIdentifier: String, domain: String)
+
+    /// The 1-based position in `routingRules`.
+    public var position: Int {
+        switch self {
+        case let .app(position, _), let .domain(position, _), let .appAndDomain(position, _, _): position
+        }
+    }
 }
 
 /// The full detection trace of one link, captured for Settings → Diagnostics.

@@ -24,33 +24,34 @@ private func makeModel(
 @MainActor
 @Suite("SettingsModel")
 struct SettingsModelTests {
-    private let slackRule = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
+    private let slackRule = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
 
     // MARK: Rows
 
     @Test func rowsReflectConfiguration() {
-        let missing = RoutingRule(sourceBundleIdentifier: "com.hnc.Discord", targetBrowserIdentifier: "com.example.gone",
+        let missing = Rule(sourceBundleIdentifier: "com.hnc.Discord", targetBrowserIdentifier: "com.example.gone",
                                   isEnabled: false)
         let (model, _) = makeModel(AppConfiguration(rules: [slackRule, missing]))
 
-        #expect(model.rows.map(\.id) == [slackRule.id, missing.id])
-        #expect(model.rows[0].sourceName == "Slack")
-        #expect(model.rows[0].sourceBundleIdentifier == slackID)
-        #expect(model.rows[0].targetBundleIdentifier == edgeID)
-        #expect(model.rows[0].isEnabled)
-        #expect(model.rows[0].isSourceInstalled && model.rows[0].isTargetInstalled)
-        #expect(model.rows[0].warning == nil)
-        #expect(model.rows[0].sourceApplicationURL?.path == "/Applications/Slack.app")
+        #expect(model.rows.map(\.id) == [missing.id, slackRule.id])  // by app name: com.hnc.Discord, then Slack
+        #expect(model.rows[1].sourceName == "Slack")
+        #expect(model.rows[1].sourceBundleIdentifier == slackID)
+        #expect(model.rows[1].targetBundleIdentifier == edgeID)
+        #expect(model.rows[1].isEnabled)
+        #expect(model.rows[1].isSourceInstalled && model.rows[1].isTargetInstalled)
+        #expect(model.rows[1].warning == nil)
+        #expect(model.rows[1].sourceApplicationURL?.path == "/Applications/Slack.app")
+        #expect(model.rows[1].site == nil)  // Any website
 
-        #expect(model.rows[1].sourceName == "com.hnc.Discord")  // not installed: shown by ID
-        #expect(!model.rows[1].isSourceInstalled)
-        #expect(!model.rows[1].isTargetInstalled)
-        #expect(model.rows[1].warning?.contains("not installed") == true)
-        #expect(model.rows[1].targetOptions.last?.title == "⚠ com.example.gone (not installed)")
+        #expect(model.rows[0].sourceName == "com.hnc.Discord")  // not installed: shown by ID
+        #expect(!model.rows[0].isSourceInstalled)
+        #expect(!model.rows[0].isTargetInstalled)
+        #expect(model.rows[0].warning?.contains("not installed") == true)
+        #expect(model.rows[0].targetOptions.last?.title == "⚠ com.example.gone (not installed)")
     }
 
     @Test func rowWarningIncludesDuplicateFromHandEditedFile() {
-        let duplicate = RoutingRule(sourceBundleIdentifier: slackID.uppercased(), targetBrowserIdentifier: safariID)
+        let duplicate = Rule(sourceBundleIdentifier: slackID.uppercased(), targetBrowserIdentifier: safariID)
         let (model, _) = makeModel(AppConfiguration(rules: [slackRule, duplicate]))
         #expect(model.rows.allSatisfy { $0.warning?.contains("Several enabled rules") == true })
     }
@@ -95,16 +96,16 @@ struct SettingsModelTests {
     @Test func setRuleEnabledUpdatesThatRule() {
         let (model, editor) = makeModel(AppConfiguration(rules: [slackRule]))
         model.setRuleEnabled(slackRule.id, false)
-        #expect(editor.configuration.rules[0].isEnabled == false)
+        #expect(editor.configuration.routingRules[0].isEnabled == false)
         #expect(model.rows[0].isEnabled == false)
     }
 
     @Test func setRuleTargetKeepsSourceAndEnabledState() {
-        let disabled = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
+        let disabled = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
         let (model, editor) = makeModel(AppConfiguration(rules: [disabled]))
         model.setRuleTarget(disabled.id, safariID)
-        #expect(editor.configuration.rules == [
-            RoutingRule(id: disabled.id, sourceBundleIdentifier: slackID, targetBrowserIdentifier: safariID, isEnabled: false),
+        #expect(editor.configuration.routingRules == [
+            Rule(id: disabled.id, sourceBundleIdentifier: slackID, targetBrowserIdentifier: safariID, isEnabled: false),
         ])
     }
 
@@ -113,7 +114,7 @@ struct SettingsModelTests {
         catalog.install("org.mozilla.firefox", name: "Firefox")
         let (model, editor) = makeModel(AppConfiguration(rules: [slackRule]), catalog: catalog)
         model.setRuleTarget(slackRule.id, applicationAt: URL(fileURLWithPath: "/Applications/Firefox.app"))
-        #expect(editor.configuration.rules[0].targetBrowserIdentifier == "org.mozilla.firefox")
+        #expect(editor.configuration.routingRules[0].targetBrowserIdentifier == "org.mozilla.firefox")
     }
 
     @Test func choosingTheRouterAsTargetIsRefused() {
@@ -135,11 +136,11 @@ struct SettingsModelTests {
     }
 
     @Test func deleteRulesRemovesThemAndClearsSelection() {
-        let other = RoutingRule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: edgeID)
+        let other = Rule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: edgeID)
         let (model, editor) = makeModel(AppConfiguration(rules: [slackRule, other]))
         model.selectedRuleIDs = [slackRule.id]
         model.deleteRules([slackRule.id])
-        #expect(editor.configuration.rules.map(\.id) == [other.id])
+        #expect(editor.configuration.routingRules.map(\.id) == [other.id])
         #expect(model.selectedRuleIDs.isEmpty)
     }
 
@@ -407,170 +408,301 @@ struct SettingsModelTests {
 }
 
 @MainActor
-@Suite("SettingsModel — domain rules")
-struct SettingsModelDomainRuleTests {
-    private let meetRule = DomainRule(domain: "meet.google.com", targetBrowserIdentifier: edgeID)
-    private let slackRule = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
+@Suite("SettingsModel — one table")
+struct SettingsModelOneTableTests {
+    private let meetRule = Rule(domain: "meet.google.com", targetBrowserIdentifier: edgeID)
+    private let slackRule = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
+
+    private func row(_ id: Rule.ID, in model: SettingsModel) -> RuleRow? {
+        model.rows.first { $0.id == id }
+    }
 
     // MARK: Rows
 
-    @Test func domainRowsReflectConfiguration() {
-        let missing = DomainRule(domain: "example.com", targetBrowserIdentifier: "com.example.gone", isEnabled: false)
-        let (model, _) = makeModel(AppConfiguration(domainRules: [meetRule, missing]))
+    @Test func rowsWithASiteReflectConfiguration() {
+        let missing = Rule(domain: "example.com", targetBrowserIdentifier: "com.example.gone", isEnabled: false)
+        let (model, _) = makeModel(AppConfiguration(routingRules: [meetRule, missing]))
 
-        #expect(model.domainRows.map(\.id) == [meetRule.id, missing.id])
-        #expect(model.domainRows[0].domain == "meet.google.com")
-        #expect(model.domainRows[0].targetBundleIdentifier == edgeID)
-        #expect(model.domainRows[0].isEnabled)
-        #expect(model.domainRows[0].isTargetInstalled)
-        #expect(model.domainRows[0].warning == nil)
-        #expect(Set(model.domainRows[0].targetOptions.map(\.bundleIdentifier)) == [safariID, edgeID])
+        #expect(model.rows.map(\.id) == [missing.id, meetRule.id])  // sites sorted alphabetically by family
+        let meet = row(meetRule.id, in: model)
+        #expect(meet?.site == "meet.google.com")
+        #expect(meet?.sourceName == nil)  // Any app
+        #expect(meet?.sourceBundleIdentifier == nil)
+        #expect(meet?.isSourceInstalled == true)
+        #expect(meet?.targetBundleIdentifier == edgeID)
+        #expect(meet?.isEnabled == true)
+        #expect(meet?.isTargetInstalled == true)
+        #expect(meet?.isFallback == false)
+        #expect(meet?.warning == nil)
+        #expect(Set(meet?.targetOptions.map(\.bundleIdentifier) ?? []) == [safariID, edgeID])
 
-        #expect(model.domainRows[1].isEnabled == false)
-        #expect(!model.domainRows[1].isTargetInstalled)
-        #expect(model.domainRows[1].warning == "com.example.gone is not installed; links use the fallback browser")
-        #expect(model.domainRows[1].targetOptions.last?.title == "⚠ com.example.gone (not installed)")
+        let gone = row(missing.id, in: model)
+        #expect(gone?.isEnabled == false)
+        #expect(gone?.isTargetInstalled == false)
+        #expect(gone?.warning == "com.example.gone is not installed; links use the fallback browser")
+        #expect(gone?.targetOptions.last?.title == "⚠ com.example.gone (not installed)")
     }
 
-    @Test func domainRowsAndAppRowsAreSeparate() {
-        let (model, _) = makeModel(AppConfiguration(rules: [slackRule], domainRules: [meetRule]))
-        #expect(model.rows.map(\.id) == [slackRule.id])
-        #expect(model.domainRows.map(\.id) == [meetRule.id])
+    @Test func rulesOfEveryKindShareOneTableInCheckOrder() {
+        let google = Rule(domain: "google.com", targetBrowserIdentifier: safariID)
+        let slackMeet = Rule(sourceBundleIdentifier: slackID, domain: "meet.google.com", targetBrowserIdentifier: safariID)
+        let example = Rule(domain: "example.com", targetBrowserIdentifier: safariID)
+        let (model, _) = makeModel(AppConfiguration(routingRules: [slackRule, meetRule, google, slackMeet, example]))
+
+        // Families alphabetically; inside one, the longer site first, and for one site the app first;
+        // rules without a site last.
+        #expect(model.rows.map(\.id) == [example.id, slackMeet.id, meetRule.id, google.id, slackRule.id])
+        #expect(row(slackMeet.id, in: model)?.sourceName == "Slack")
+        #expect(row(slackMeet.id, in: model)?.site == "meet.google.com")
+        #expect(row(slackRule.id, in: model)?.site == nil)  // Any website
+        #expect(!model.rows.contains { $0.isFallback })
     }
 
-    @Test func domainRowWarningsFromHandEditedFile() {
-        let config = AppConfiguration(
-            rules: [RoutingRule(sourceBundleIdentifier: "", targetBrowserIdentifier: edgeID)],
-            domainRules: [
-                DomainRule(domain: "", targetBrowserIdentifier: edgeID),
-                DomainRule(domain: "*.google.com", targetBrowserIdentifier: edgeID),
-                DomainRule(domain: "example.com", targetBrowserIdentifier: ""),
-                DomainRule(domain: "loop.example.org", targetBrowserIdentifier: routerID),
-                DomainRule(domain: "meet.google.com", targetBrowserIdentifier: edgeID),
-                DomainRule(domain: "MEET.google.com.", targetBrowserIdentifier: safariID),
-                DomainRule(domain: "meet.google.com", targetBrowserIdentifier: safariID, isEnabled: false),
-            ])
-        let (model, _) = makeModel(config)
-        let warnings = model.domainRows.map(\.warning)
+    @Test func rowWarningsFromHandEditedFile() {
+        let noSource = Rule(sourceBundleIdentifier: "", targetBrowserIdentifier: edgeID)
+        let emptySite = Rule(domain: "", targetBrowserIdentifier: edgeID)
+        let wildcard = Rule(domain: "*.google.com", targetBrowserIdentifier: edgeID)
+        let noTarget = Rule(domain: "example.com", targetBrowserIdentifier: "")
+        let loop = Rule(domain: "loop.example.org", targetBrowserIdentifier: routerID)
+        let meet = Rule(domain: "meet.google.com", targetBrowserIdentifier: edgeID)
+        let meetAgain = Rule(domain: "MEET.google.com.", targetBrowserIdentifier: safariID)
+        let meetOff = Rule(domain: "meet.google.com", targetBrowserIdentifier: safariID, isEnabled: false)
+        let (model, _) = makeModel(AppConfiguration(
+            routingRules: [noSource, emptySite, wildcard, noTarget, loop, meet, meetAgain, meetOff]))
 
-        #expect(warnings[0] == "Domain rule 1 has no domain")
-        #expect(warnings[1] == "Domain rule 2 has an invalid domain and never matches")
-        #expect(warnings[2] == "Domain rule 3 has no targetBrowserIdentifier")
-        #expect(warnings[3] == "Domain rule for loop.example.org targets Browser Router itself (would loop)")
-        #expect(warnings[4] == "Several enabled domain rules for meet.google.com; the first one is used")
-        #expect(warnings[5] == "Several enabled domain rules for meet.google.com; the first one is used")
-        #expect(warnings[6] == nil)  // disabled: not part of the duplicate
-        #expect(model.rows[0].warning == "Rule 1 has no sourceBundleIdentifier")  // app-rule warnings stay on app rows
+        #expect(row(noSource.id, in: model)?.warning == "Rule 1 has an empty sourceBundleIdentifier and never matches")
+        #expect(row(noSource.id, in: model)?.sourceName == "(no source)")
+        #expect(row(emptySite.id, in: model)?.warning == "Rule 2 has an empty domain and never matches")
+        #expect(row(wildcard.id, in: model)?.warning == "Rule 3 has an invalid domain and never matches")
+        #expect(row(noTarget.id, in: model)?.warning == "Rule 4 has no targetBrowserIdentifier")
+        #expect(row(loop.id, in: model)?.warning == "Rule 5 targets Browser Router itself (would loop)")
+        #expect(row(meet.id, in: model)?.warning == "Several enabled rules for meet.google.com; the first one is used")
+        #expect(row(meetAgain.id, in: model)?.warning == "Several enabled rules for meet.google.com; the first one is used")
+        #expect(row(meetOff.id, in: model)?.warning == nil)  // disabled: not part of the duplicate
     }
 
-    @Test func externalConfigurationChangeRepublishesDomainRows() {
+    /// Each warning names positions in `routingRules`, which differ from the table's order; a row
+    /// shows the warnings whose rule has its id.
+    @Test func rowWarningsAreFoundByRuleID() {
+        let app = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: "")
+        let site = Rule(domain: "*.google.com", targetBrowserIdentifier: edgeID)
+        let appAndSite = Rule(sourceBundleIdentifier: slackID, domain: "a.com", targetBrowserIdentifier: routerID)
+        let (model, _) = makeModel(AppConfiguration(routingRules: [app, site, appAndSite]))
+
+        #expect(model.rows.map(\.id) == [appAndSite.id, site.id, app.id])
+        #expect(model.rows[0].warning == "Rule 3 targets Browser Router itself (would loop)")
+        #expect(model.rows[1].warning == "Rule 2 has an invalid domain and never matches")
+        #expect(model.rows[2].warning == "Rule 1 has no targetBrowserIdentifier")
+    }
+
+    @Test func externalConfigurationChangeRepublishesRowsWithASite() {
         let (model, editor) = makeModel()
-        #expect(model.domainRows.isEmpty)
-        editor.externalChange(AppConfiguration(domainRules: [meetRule]))
-        #expect(model.domainRows.map(\.id) == [meetRule.id])
+        #expect(model.rows.isEmpty)
+        editor.externalChange(AppConfiguration(routingRules: [meetRule]))
+        #expect(model.rows.map(\.id) == [meetRule.id])
     }
 
     // MARK: Intents
 
-    @Test func setDomainRuleEnabledUpdatesThatRule() {
-        let (model, editor) = makeModel(AppConfiguration(domainRules: [meetRule]))
-        model.setDomainRuleEnabled(meetRule.id, false)
-        #expect(editor.configuration.domainRules[0].isEnabled == false)
-        #expect(model.domainRows[0].isEnabled == false)
+    @Test func setRuleEnabledUpdatesARuleWithASite() {
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [meetRule]))
+        model.setRuleEnabled(meetRule.id, false)
+        #expect(editor.configuration.routingRules[0].isEnabled == false)
+        #expect(model.rows[0].isEnabled == false)
     }
 
-    @Test func setDomainRuleTargetKeepsDomainAndEnabledState() {
-        let disabled = DomainRule(domain: "Meet.Google.com", targetBrowserIdentifier: edgeID, isEnabled: false)
-        let (model, editor) = makeModel(AppConfiguration(domainRules: [disabled]))
-        model.setDomainRuleTarget(disabled.id, safariID)
-        #expect(editor.configuration.domainRules == [
-            DomainRule(id: disabled.id, domain: "Meet.Google.com", targetBrowserIdentifier: safariID, isEnabled: false),
+    @Test func setRuleTargetKeepsTheAppTheSiteAndEnabledState() {
+        let disabled = Rule(sourceBundleIdentifier: slackID, domain: "Meet.Google.com", targetBrowserIdentifier: edgeID,
+                            isEnabled: false)
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [disabled]))
+        model.setRuleTarget(disabled.id, safariID)
+        #expect(editor.configuration.routingRules == [
+            Rule(id: disabled.id, sourceBundleIdentifier: slackID, domain: "Meet.Google.com",
+                 targetBrowserIdentifier: safariID, isEnabled: false),
         ])
     }
 
-    @Test func setDomainRuleTargetFromChosenApplication() {
+    @Test func setRuleTargetOfARuleWithASiteFromChosenApplication() {
         var catalog = FakeCatalog.standard
         catalog.install("com.google.Chrome", name: "Google Chrome")
-        let (model, editor) = makeModel(AppConfiguration(domainRules: [meetRule]), catalog: catalog)
-        model.setDomainRuleTarget(meetRule.id, applicationAt: URL(fileURLWithPath: "/Applications/Google Chrome.app"))
-        #expect(editor.configuration.domainRules[0].targetBrowserIdentifier == "com.google.Chrome")
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [meetRule]), catalog: catalog)
+        model.setRuleTarget(meetRule.id, applicationAt: URL(fileURLWithPath: "/Applications/Google Chrome.app"))
+        #expect(editor.configuration.routingRules[0].targetBrowserIdentifier == "com.google.Chrome")
     }
 
-    @Test func choosingTheRouterAsDomainRuleTargetIsRefused() {
-        let (model, editor) = makeModel(AppConfiguration(domainRules: [meetRule]))
-        model.setDomainRuleTarget(meetRule.id, routerID)
-        #expect(editor.configuration.domainRules == [meetRule])
+    @Test func choosingTheRouterAsTargetOfARuleWithASiteIsRefused() {
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [meetRule]))
+        model.setRuleTarget(meetRule.id, routerID)
+        #expect(editor.configuration.routingRules == [meetRule])
         #expect(model.lastError != nil)
     }
 
-    @Test func domainRuleRemovedMeanwhileIsReported() {
+    @Test func ruleRemovedMeanwhileIsReported() {
         let (model, _) = makeModel()
-        model.setDomainRuleEnabled(UUID(), true)
+        model.setRuleEnabled(UUID(), true)
         #expect(model.lastError == "That rule no longer exists; the configuration file was changed")
-        model.setDomainRuleTarget(UUID(), safariID)
+        model.setRuleTarget(UUID(), safariID)
         #expect(model.lastError == "That rule no longer exists; the configuration file was changed")
     }
 
-    @Test func deleteDomainRulesRemovesThemAndClearsSelection() {
-        let other = DomainRule(domain: "example.com", targetBrowserIdentifier: edgeID)
-        let (model, editor) = makeModel(AppConfiguration(rules: [slackRule], domainRules: [meetRule, other]))
-        model.selectedDomainRuleIDs = [meetRule.id]
-        model.selectedRuleIDs = [slackRule.id]
-        model.deleteDomainRules([meetRule.id])
-        #expect(editor.configuration.domainRules.map(\.id) == [other.id])
-        #expect(editor.configuration.rules == [slackRule])
-        #expect(model.selectedDomainRuleIDs.isEmpty)
+    @Test func deleteRulesOfEveryKindKeepsTheRestOfTheSelection() {
+        let other = Rule(domain: "example.com", targetBrowserIdentifier: edgeID)
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [slackRule, meetRule, other]))
+        model.selectedRuleIDs = [meetRule.id, slackRule.id]
+        model.deleteRules([meetRule.id])
+        #expect(editor.configuration.routingRules.map(\.id) == [slackRule.id, other.id])
         #expect(model.selectedRuleIDs == [slackRule.id])
     }
 
-    @Test func selectionOfARemovedDomainRuleIsDropped() {
-        let (model, editor) = makeModel(AppConfiguration(domainRules: [meetRule]))
-        model.selectedDomainRuleIDs = [meetRule.id]
+    @Test func selectionOfARemovedRuleIsDropped() {
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [meetRule]))
+        model.selectedRuleIDs = [meetRule.id]
         editor.externalChange(AppConfiguration())
-        #expect(model.selectedDomainRuleIDs.isEmpty)
+        #expect(model.selectedRuleIDs.isEmpty)
+    }
+
+    // MARK: Fallback row
+
+    @Test func fallbackRowIsAnyAppAndAnyWebsiteWithTheFallbackBrowser() {
+        let (model, _) = makeModel(AppConfiguration(fallbackBrowserIdentifier: edgeID, routingRules: [slackRule]))
+        let fallback = model.fallbackRow
+        #expect(fallback.id == SettingsModel.fallbackRowID)
+        #expect(fallback.isFallback)
+        #expect(fallback.sourceName == nil && fallback.site == nil)
+        #expect(fallback.targetBundleIdentifier == edgeID)
+        #expect(fallback.targetOptions == model.fallbackOptions)
+        #expect(fallback.isEnabled && fallback.isTargetInstalled)
+        #expect(fallback.warning == nil)
+        #expect(!model.rows.map(\.id).contains(fallback.id))
+    }
+
+    @Test func fallbackRowEditsTheSameSettingAsGeneral() {
+        var catalog = FakeCatalog.standard
+        catalog.install("com.google.Chrome", name: "Google Chrome")
+        let (model, editor) = makeModel(catalog: catalog)
+        model.setRuleTarget(SettingsModel.fallbackRowID, edgeID)
+        #expect(editor.configuration.fallbackBrowserIdentifier == edgeID)
+        #expect(model.fallbackRow.targetBundleIdentifier == edgeID)
+
+        model.setFallback(safariID)  // General
+        #expect(model.fallbackRow.targetBundleIdentifier == safariID)
+
+        model.setRuleTarget(SettingsModel.fallbackRowID, applicationAt: URL(fileURLWithPath: "/Applications/Google Chrome.app"))
+        #expect(editor.configuration.fallbackBrowserIdentifier == "com.google.Chrome")
+        #expect(editor.configuration.routingRules.isEmpty)
+    }
+
+    @Test func choosingTheRouterInTheFallbackRowIsRefused() {
+        let (model, editor) = makeModel()
+        model.setRuleTarget(SettingsModel.fallbackRowID, routerID)
+        #expect(editor.configuration.fallbackBrowserIdentifier == safariID)
+        #expect(model.lastError != nil)
+    }
+
+    @Test(arguments: [
+        (routerID, "Fallback browser is Browser Router itself (would loop)"),
+        ("", "No fallback browser configured"),
+    ])
+    func fallbackRowShowsFallbackWarnings(fallback: String, warning: String) {
+        let (model, _) = makeModel(AppConfiguration(fallbackBrowserIdentifier: fallback, routingRules: []))
+        #expect(model.fallbackRow.warning == warning)
+    }
+
+    @Test func fallbackRowCantBeSelectedDeletedTurnedOffOrEdited() {
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [slackRule, meetRule]))
+        model.selectedRuleIDs = [SettingsModel.fallbackRowID, slackRule.id]
+        #expect(model.selectedRuleIDs == [slackRule.id])
+
+        model.deleteRules([SettingsModel.fallbackRowID])
+        model.setRuleEnabled(SettingsModel.fallbackRowID, false)
+        model.editRule(SettingsModel.fallbackRowID)
+        #expect(editor.updateCount == 0)
+        #expect(model.ruleEditor == nil)
+        #expect(model.lastError == nil)
+
+        model.deleteRules([SettingsModel.fallbackRowID, meetRule.id])
+        #expect(editor.configuration.routingRules == [slackRule])
+        #expect(editor.configuration.fallbackBrowserIdentifier == safariID)
     }
 
     // MARK: Read-only
 
-    @Test func readOnlyDomainRuleIntentsAreNoOps() {
-        let (model, editor) = makeModel(AppConfiguration(domainRules: [meetRule]))
+    @Test func readOnlyRefusesEveryRowIntentTheFallbackRowIncluded() {
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [meetRule]))
         editor.externalChange(editor.configuration, writable: false, message: "Configuration file is invalid")
 
-        model.setDomainRuleEnabled(meetRule.id, false)
-        model.setDomainRuleTarget(meetRule.id, safariID)
-        model.deleteDomainRules([meetRule.id])
+        model.setRuleEnabled(meetRule.id, false)
+        model.setRuleTarget(meetRule.id, safariID)
+        model.deleteRules([meetRule.id])
+        model.setRuleTarget(SettingsModel.fallbackRowID, edgeID)
         #expect(editor.updateCount == 0)
         #expect(model.lastError?.contains("read-only") == true)
-        #expect(model.domainRows.map(\.id) == [meetRule.id])
+        #expect(model.rows.map(\.id) == [meetRule.id])
+        #expect(model.fallbackRow.targetBundleIdentifier == safariID)
     }
 
     // MARK: Editor presentation and deep links
 
-    @Test func addAndEditPresentTheDomainSheetInTheRightMode() {
-        let (model, _) = makeModel(AppConfiguration(domainRules: [meetRule]))
-        model.addDomainRule()
-        #expect(model.domainRuleEditor?.mode == .add)
-        #expect(model.ruleEditor == nil)
-        model.dismissDomainRuleEditor()
-        #expect(model.domainRuleEditor == nil)
-        model.editDomainRule(meetRule.id)
-        #expect(model.domainRuleEditor?.mode == .edit(meetRule.id))
-        #expect(model.domainRuleEditor?.domain == "meet.google.com")
+    @Test func editingARuleWithASitePrefillsTheSheet() {
+        let (model, _) = makeModel(AppConfiguration(routingRules: [meetRule]))
+        model.editRule(meetRule.id)
+        #expect(model.ruleEditor?.mode == .edit(meetRule.id))
+        #expect(model.ruleEditor?.isAnyApp == true)
+        #expect(model.ruleEditor?.isAnyWebsite == false)
+        #expect(model.ruleEditor?.site == "meet.google.com")
     }
 
-    @Test func showDomainRuleSelectsRulesTabAndRule() {
-        let (model, _) = makeModel(AppConfiguration(domainRules: [meetRule]))
-        model.showDomainRule(meetRule.id)
+    @Test func addedRuleIsSelectedWhenTheSheetCloses() {
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [slackRule]))
+        model.selectedRuleIDs = [slackRule.id]
+        model.addRule()
+        model.ruleEditor?.isAnyApp = true
+        model.ruleEditor?.isAnyWebsite = false
+        model.ruleEditor?.site = "zoom.us"
+        model.ruleEditor?.target = edgeID
+        #expect(model.ruleEditor?.save() == true)
+        model.dismissRuleEditor()
+
+        let added = editor.configuration.routingRules.first { $0.domain == "zoom.us" }
+        #expect(added != nil)
+        #expect(model.selectedRuleIDs == Set([added?.id].compactMap { $0 }))
+        #expect(model.ruleEditor == nil)
+    }
+
+    @Test func savedRuleIsSelectedWhenTheSheetCloses() {
+        let (model, _) = makeModel(AppConfiguration(routingRules: [slackRule, meetRule]))
+        model.selectedRuleIDs = [meetRule.id]
+        model.editRule(slackRule.id)
+        model.ruleEditor?.target = safariID
+        #expect(model.ruleEditor?.save() == true)
+        model.dismissRuleEditor()
+        #expect(model.selectedRuleIDs == [slackRule.id])
+    }
+
+    @Test func cancelKeepsTheSelection() {
+        let (model, _) = makeModel(AppConfiguration(routingRules: [slackRule, meetRule]))
+        model.selectedRuleIDs = [meetRule.id]
+        model.addRule()
+        model.dismissRuleEditor()
+        #expect(model.selectedRuleIDs == [meetRule.id])
+        model.editRule(slackRule.id)
+        model.dismissRuleEditor()
+        #expect(model.selectedRuleIDs == [meetRule.id])
+    }
+
+    @Test func showRuleSelectsARuleWithASite() {
+        let (model, _) = makeModel(AppConfiguration(routingRules: [meetRule]))
+        model.showRule(meetRule.id)
         #expect(model.selectedTab == .rules)
-        #expect(model.selectedDomainRuleIDs == [meetRule.id])
+        #expect(model.selectedRuleIDs == [meetRule.id])
     }
 }
 
 @MainActor
 @Suite("SettingsModel — Recent shortcuts")
 struct SettingsModelRecentShortcutTests {
-    private let slackRule = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
-    private let meetRule = DomainRule(domain: "meet.google.com", targetBrowserIdentifier: edgeID)
+    private let slackRule = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
+    private let meetRule = Rule(domain: "meet.google.com", targetBrowserIdentifier: edgeID)
 
     @Test func newAppRuleOpensThePrefilledAddSheet() {
         let (model, editor) = makeModel()
@@ -578,9 +710,9 @@ struct SettingsModelRecentShortcutTests {
         #expect(model.selectedTab == .rules)
         #expect(model.ruleEditor?.mode == .add)
         #expect(model.ruleEditor?.sourceBundleIdentifier == slackID)
+        #expect(model.ruleEditor?.isAnyWebsite == true)
         #expect(model.ruleEditor?.target == "")  // no browser preselected
         #expect(model.ruleEditor?.canSave == false)
-        #expect(model.domainRuleEditor == nil)
         #expect(editor.updateCount == 0)  // nothing saved before Add
     }
 
@@ -590,7 +722,7 @@ struct SettingsModelRecentShortcutTests {
         model.ruleEditor?.target = edgeID
         #expect(editor.updateCount == 0)
         #expect(model.ruleEditor?.save() == true)
-        #expect(editor.configuration.rules.map(\.sourceBundleIdentifier) == [slackID])
+        #expect(editor.configuration.routingRules.map(\.sourceBundleIdentifier) == [slackID])
     }
 
     @Test func editAppRuleOpensItsEditSheet() {
@@ -606,29 +738,67 @@ struct SettingsModelRecentShortcutTests {
         let (model, editor) = makeModel()
         model.openRecentShortcut(.newDomainRule(domain: "bücher.de"))
         #expect(model.selectedTab == .rules)
-        #expect(model.domainRuleEditor?.mode == .add)
-        #expect(model.domainRuleEditor?.domain == "bücher.de")  // exactly as shown
-        #expect(model.domainRuleEditor?.target == "")
-        #expect(model.domainRuleEditor?.validationMessage == nil)
-        #expect(model.ruleEditor == nil)
+        #expect(model.ruleEditor?.mode == .add)
+        #expect(model.ruleEditor?.isAnyApp == true)
+        #expect(model.ruleEditor?.isAnyWebsite == false)
+        #expect(model.ruleEditor?.site == "bücher.de")  // exactly as shown
+        #expect(model.ruleEditor?.target == "")
+        #expect(model.ruleEditor?.validationMessage == nil)
         #expect(editor.updateCount == 0)
     }
 
     @Test func prefilledDomainRuleIsSavedOnlyByAdd() {
         let (model, editor) = makeModel()
         model.openRecentShortcut(.newDomainRule(domain: "zoom.us"))
-        model.domainRuleEditor?.target = edgeID
+        model.ruleEditor?.target = edgeID
         #expect(editor.updateCount == 0)
-        #expect(model.domainRuleEditor?.save() == true)
-        #expect(editor.configuration.domainRules.map(\.domain) == ["zoom.us"])
+        #expect(model.ruleEditor?.save() == true)
+        #expect(editor.configuration.routingRules.map(\.domain) == ["zoom.us"])
+        #expect(editor.configuration.routingRules.map(\.sourceBundleIdentifier) == [nil])
     }
 
     @Test func editDomainRuleOpensItsEditSheet() {
-        let (model, editor) = makeModel(AppConfiguration(domainRules: [meetRule]))
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [meetRule]))
         model.openRecentShortcut(.editDomainRule(meetRule.id))
         #expect(model.selectedTab == .rules)
-        #expect(model.domainRuleEditor?.mode == .edit(meetRule.id))
-        #expect(model.domainRuleEditor?.domain == "meet.google.com")
+        #expect(model.ruleEditor?.mode == .edit(meetRule.id))
+        #expect(model.ruleEditor?.site == "meet.google.com")
+        #expect(editor.updateCount == 0)
+    }
+
+    @Test func newAppAndDomainRuleOpensThePrefilledAddSheet() {
+        let (model, editor) = makeModel()
+        model.openRecentShortcut(.newAppAndDomainRule(sourceBundleIdentifier: slackID, domain: "bücher.de"))
+        #expect(model.selectedTab == .rules)
+        #expect(model.ruleEditor?.mode == .add)
+        #expect(model.ruleEditor?.isAnyApp == false)
+        #expect(model.ruleEditor?.sourceBundleIdentifier == slackID)
+        #expect(model.ruleEditor?.isAnyWebsite == false)
+        #expect(model.ruleEditor?.site == "bücher.de")  // exactly as shown
+        #expect(model.ruleEditor?.target == "")
+        #expect(model.ruleEditor?.canSave == false)
+        #expect(model.ruleEditor?.validationMessage == nil)
+        #expect(editor.updateCount == 0)
+    }
+
+    @Test func prefilledAppAndDomainRuleIsSavedOnlyByAdd() {
+        let (model, editor) = makeModel()
+        model.openRecentShortcut(.newAppAndDomainRule(sourceBundleIdentifier: slackID, domain: "zoom.us"))
+        model.ruleEditor?.target = edgeID
+        #expect(editor.updateCount == 0)
+        #expect(model.ruleEditor?.save() == true)
+        #expect(editor.configuration.routingRules.map(\.sourceBundleIdentifier) == [slackID])
+        #expect(editor.configuration.routingRules.map(\.domain) == ["zoom.us"])
+    }
+
+    @Test func editAppAndDomainRuleOpensItsEditSheet() {
+        let rule = Rule(sourceBundleIdentifier: slackID, domain: "meet.google.com", targetBrowserIdentifier: edgeID)
+        let (model, editor) = makeModel(AppConfiguration(routingRules: [rule]))
+        model.openRecentShortcut(.editAppAndDomainRule(rule.id))
+        #expect(model.selectedTab == .rules)
+        #expect(model.ruleEditor?.mode == .edit(rule.id))
+        #expect(model.ruleEditor?.sourceBundleIdentifier == slackID)
+        #expect(model.ruleEditor?.site == "meet.google.com")
         #expect(editor.updateCount == 0)
     }
 
@@ -636,11 +806,11 @@ struct SettingsModelRecentShortcutTests {
         let (model, _) = makeModel()
         model.openRecentShortcut(.newAppRule(sourceBundleIdentifier: slackID))
         model.openRecentShortcut(.newDomainRule(domain: "zoom.us"))
-        #expect(model.ruleEditor == nil)
-        #expect(model.domainRuleEditor?.domain == "zoom.us")
+        #expect(model.ruleEditor?.site == "zoom.us")
+        #expect(model.ruleEditor?.isAnyApp == true)
         model.openRecentShortcut(.newAppRule(sourceBundleIdentifier: slackID))
-        #expect(model.domainRuleEditor == nil)
         #expect(model.ruleEditor?.sourceBundleIdentifier == slackID)
+        #expect(model.ruleEditor?.isAnyWebsite == true)
     }
 
     @Test(arguments: [
@@ -648,6 +818,8 @@ struct SettingsModelRecentShortcutTests {
         .editAppRule(UUID()),
         .newDomainRule(domain: "zoom.us"),
         .editDomainRule(UUID()),
+        .newAppAndDomainRule(sourceBundleIdentifier: slackID, domain: "zoom.us"),
+        .editAppAndDomainRule(UUID()),
     ])
     func readOnlyOnlyOpensTheRulesTab(_ action: RecentRuleShortcut.Action) {
         let (model, editor) = makeModel()
@@ -655,7 +827,6 @@ struct SettingsModelRecentShortcutTests {
         model.openRecentShortcut(action)
         #expect(model.selectedTab == .rules)
         #expect(model.ruleEditor == nil)
-        #expect(model.domainRuleEditor == nil)
         #expect(editor.updateCount == 0)
     }
 

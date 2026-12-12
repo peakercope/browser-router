@@ -61,29 +61,45 @@ struct ConfigurationMigratorTests {
         #expect(ConfigurationMigrator.baselineVersion == 1)
     }
 
-    @Test func productionStepAddsEmptyDomainRulesAndKeepsEverythingElse() throws {
-        let rule: [String: Any] = ["id": "6F1C2D4E-1111-4222-8333-944455556666", "sourceBundleIdentifier": "a.b",
-                                   "targetBrowserIdentifier": "c.d", "comment": "per-rule"]
+    @Test func productionStepMovesRulesToRoutingRulesAndKeepsEverythingElse() throws {
+        let first: [String: Any] = ["id": "6F1C2D4E-1111-4222-8333-944455556666", "sourceBundleIdentifier": "a.b",
+                                    "targetBrowserIdentifier": "c.d", "comment": "per-rule"]
+        let second: [String: Any] = ["sourceBundleIdentifier": "e.f", "targetBrowserIdentifier": "g.h"]
         let migrated = try ConfigurationMigrator.production.migrate(
-            ["schemaVersion": 1, "routingEnabled": false, "rules": [rule], "futureKey": ["nested": true]], from: 1)
+            ["schemaVersion": 1, "routingEnabled": false, "rules": [first, second], "futureKey": ["nested": true]],
+            from: 1)
 
         #expect(migrated["schemaVersion"] as? Int == 2)
-        #expect((migrated["domainRules"] as? [Any])?.isEmpty == true)
         #expect(migrated["routingEnabled"] as? Bool == false)
         #expect((migrated["futureKey"] as? [String: Bool]) == ["nested": true])
-        let rules = migrated["rules"] as? [[String: Any]]
-        #expect(rules?.count == 1)
-        #expect(rules?.first?["comment"] as? String == "per-rule")
-        #expect(Set(migrated.keys) == ["schemaVersion", "routingEnabled", "rules", "futureKey", "domainRules"])
+        // The objects of `rules`, in order and unchanged: ids, missing ids and unknown keys included.
+        #expect((migrated["routingRules"] as? NSArray) == ([first, second] as NSArray))
+        #expect(Set(migrated.keys) == ["schemaVersion", "routingEnabled", "routingRules", "futureKey"])
     }
 
-    @Test func productionStepKeepsDomainRulesThatAreAlreadyThere() throws {
+    /// A missing `rules` key, or `"rules": null` (which 1.0.0 also read as no rules).
+    @Test(arguments: [false, true])
+    func productionStepWithoutRulesWritesAnEmptyList(rulesIsNull: Bool) throws {
+        var object: [String: Any] = ["schemaVersion": 1, "fallbackBrowserIdentifier": "x"]
+        if rulesIsNull { object["rules"] = NSNull() }
+        let migrated = try ConfigurationMigrator.production.migrate(object, from: 1)
+
+        #expect((migrated["routingRules"] as? [Any])?.isEmpty == true)
+        #expect(Set(migrated.keys) == ["schemaVersion", "fallbackBrowserIdentifier", "routingRules"])
+    }
+
+    @Test func productionStepRefusesRulesThatAreNotAList() {
+        #expect(throws: ConfigurationMigrator.Failure.stepFailed(from: 1, reason: "rules is not a list")) {
+            try ConfigurationMigrator.production.migrate(["schemaVersion": 1, "rules": "none"], from: 1)
+        }
+    }
+
+    @Test func productionStepKeepsADomainRulesKeyAsItIs() throws {
         let existing: [[String: Any]] = [["domain": "a.com", "targetBrowserIdentifier": "b", "note": "hand-added"]]
         let migrated = try ConfigurationMigrator.production.migrate(
             ["schemaVersion": 1, "domainRules": existing], from: 1)
 
-        let domainRules = migrated["domainRules"] as? [[String: Any]]
-        #expect(domainRules?.count == 1)
-        #expect(domainRules?.first?["note"] as? String == "hand-added")
+        #expect((migrated["domainRules"] as? NSArray) == (existing as NSArray))
+        #expect((migrated["routingRules"] as? [Any])?.isEmpty == true)
     }
 }

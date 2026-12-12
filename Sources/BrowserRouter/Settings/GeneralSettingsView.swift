@@ -31,7 +31,7 @@ struct GeneralSettingsView: View {
                     Text("Other…").tag(Self.otherTag)
                 }
                 .disabled(!model.isEditable)
-                Text("Used for links that match no domain rule and come from an unknown app or an app with no rule.")
+                Text("Used for links that match no rule.")
                     .font(.caption).foregroundStyle(.secondary)
             } header: { Text("Fallback browser") }
 

@@ -47,22 +47,20 @@ let validV1 = """
 }
 """
 
-/// The current format (1.1.0): `validV1` plus one domain rule.
+/// The current format (1.1.0): one `routingRules` list with `validV1`'s rule and one rule for a site.
 let validV2 = """
 {
   "schemaVersion": 2,
   "routingEnabled": true,
   "fallbackBrowserIdentifier": "com.apple.Safari",
   "matchAncestorApplications": false,
-  "rules": [
+  "routingRules": [
     {
       "id": "6F1C2D4E-1111-4222-8333-944455556666",
       "sourceBundleIdentifier": "com.tinyspeck.slackmacgap",
       "targetBrowserIdentifier": "com.microsoft.edgemac",
       "isEnabled": true
-    }
-  ],
-  "domainRules": [
+    },
     {
       "id": "8D3F4C1E-2B7A-4E7B-9C51-1F0A6B2E9D10",
       "domain": "meet.google.com",
@@ -73,7 +71,7 @@ let validV2 = """
 }
 """
 
-/// A pre-1.0 configuration, i.e. schema v0 (no `schemaVersion`).
+/// A pre-1.0 configuration, i.e. schema v0 (no `schemaVersion`). It has a `rules` key, so it is read as v1.
 let agentsV0Example = """
 {
   "fallbackBrowserIdentifier": "com.apple.Safari",
@@ -92,3 +90,30 @@ let agentsV0Example = """
   ]
 }
 """
+
+/// The configuration as tests built it before rules became one list: the rules without a site
+/// first, then the rules with a site, in `routingRules`. Rule positions in warnings follow that order.
+extension AppConfiguration {
+    init(
+        routingEnabled: Bool = true,
+        fallbackBrowserIdentifier: String = AppConfiguration.defaultFallbackBrowserIdentifier,
+        matchAncestorApplications: Bool = false,
+        rules: [Rule],
+        domainRules: [Rule] = []
+    ) {
+        self.init(
+            routingEnabled: routingEnabled, fallbackBrowserIdentifier: fallbackBrowserIdentifier,
+            matchAncestorApplications: matchAncestorApplications, routingRules: rules + domainRules)
+    }
+
+    init(
+        routingEnabled: Bool = true,
+        fallbackBrowserIdentifier: String = AppConfiguration.defaultFallbackBrowserIdentifier,
+        matchAncestorApplications: Bool = false,
+        domainRules: [Rule]
+    ) {
+        self.init(
+            routingEnabled: routingEnabled, fallbackBrowserIdentifier: fallbackBrowserIdentifier,
+            matchAncestorApplications: matchAncestorApplications, routingRules: domainRules)
+    }
+}

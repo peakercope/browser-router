@@ -7,30 +7,34 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- **Domain rules:** open links to a domain and its subdomains in a chosen browser, whichever app opened them. For example, *meet.google.com → Google Chrome*. They also work for links from senders that can't be identified, such as command-line tools and scripts.
+- **Rules for a site:** open links to a domain and its subdomains in a chosen browser, whichever app opened them. For example, *meet.google.com → Google Chrome*. They also work for links from senders that can't be identified, such as command-line tools and scripts.
   - A rule for `google.com` also matches `meet.google.com`, but not `notgoogle.com`. When several rules match, the longest domain wins.
   - International domains match in either form (`bücher.de` or `xn--bcher-kva.de`).
-- **Settings → Rules** has a **Domains** list above the **Applications** list, and an **Add/Edit Domain Rule** sheet.
-- The menu's **Rules** submenu lists domain rules too. Click one to select it in Settings.
-- **Rules from recent links:** in the menu's **Recent** submenu, each entry offers **New Rule for ‹app›…** and **New Rule for ‹host›…**, or **Edit Rule…** when a rule already exists. The sheet opens filled in; nothing is saved until you click **Add**.
-- **Settings → Diagnostics → Test Rules…:** pick an app (or **Unknown sender**) and paste a URL to see which browser would open it and why. The URL isn't opened, stored or logged.
-- The diagnostic report lists domain rules by number, without their domains.
+- **Rules for an app and a site together**, in one rules table. For example, *Slack · github.com → Microsoft Edge*.
+- **Settings → Rules** is one table, sorted in the order the rules are checked: more specific rules come first. Its last row is the fallback browser, which can be changed there. The **Add/Edit Rule** sheet sets **From** (any app or one app) and **Links to** (any website or one site).
+- The menu's **Rules** submenu lists all rules in the same order. Click one to select it in Settings.
+- **Rules from recent links:** in the menu's **Recent** submenu, each entry offers **New Rule for ‹app›…**, **New Rule for ‹host›…** and **New Rule for ‹app› and ‹host›…**, or **Edit Rule…** when that rule already exists. The sheet opens filled in; nothing is saved until you click **Add** or **Save**.
+- **Settings → Diagnostics → Test Rules…:** pick an app (or **Unknown sender**) and paste a URL to see which browser would open it and why, and which rule a more specific one overrode. The URL isn't opened, stored or logged.
+- The diagnostic report lists rules without their domains.
 
 ### Changed
 
-- Rules are now checked in this order: domain rules, then app rules, then the fallback browser. **An app rule no longer applies to a link that matches a domain rule.** If that rule's browser isn't installed, you're asked what to do; the app rule isn't used instead.
-- The configuration file format is now version 2, with a `domainRules` list. Browser Router 1.1 upgrades a 1.0 file automatically the first time it starts. It saves the original as `config.v1.backup.json` first.
+- Rules are now checked from the most specific: a rule with a site before one without, a longer site before a shorter one, and for the same site, a rule for an app before one for any app. **An app's rule for any website no longer applies to a link that matches a rule with a site.** If that rule's browser isn't installed, you're asked what to do; a less specific rule isn't used instead.
+- The configuration file format is now version 2: app rules move from `rules` to `routingRules`, the one list for all rules. Browser Router 1.1 upgrades a 1.0 file automatically the first time it starts. It saves the original as `config.v1.backup.json` first.
 - A configuration file with a `schemaVersion` below 1 is now treated as version 1 and upgraded the same way.
-- Browser Router 1.0 opens an upgraded file read-only: app rules still work and the file is never overwritten. The README explains how to go back to 1.0.
-- The **Settings → General** toggle is now called **Route links using rules**. When it's off, domain rules don't apply either.
-- Recent links and Diagnostics show the reason **domain rule** when a domain rule chose the browser.
+- Browser Router 1.0 opens an upgraded file read-only: no rules apply, every link opens in the fallback browser, and the file is never overwritten. The README explains how to go back to 1.0.
+- The **Settings → General** toggle is now called **Route links using rules**. When it's off, no rules apply, including rules with a site.
+- Recent links and Diagnostics show the reason **domain rule** when a rule for a site chose the browser, and **app and domain rule** when a rule for an app and a site did.
+
+### Removed
+
+- The menu's **Browsers** submenu. A browser's bundle ID is listed in the diagnostic report (**Settings → Diagnostics → Copy Diagnostic Report**).
 
 ### Known limitations
 
-- Domain rules match the link's host only: no paths, ports or wildcards. Local HTML files use app rules only.
-- A rule can't combine an app and a domain.
-- Links that an app sends together in one request use a domain rule only if they all match the same one.
-- IP addresses aren't matched by domain rules.
+- A site matches the link's host only: no paths, ports or wildcards. Local HTML files use only an app's rule for any website.
+- Links that an app sends together in one request use a rule with a site only if they all match the same one.
+- IP addresses aren't matched by sites.
 - Every 1.0.0 limitation below still applies, except "Rules are per app only".
 
 ## [1.0.0] - 2026-11-27

@@ -9,10 +9,12 @@ public protocol BrowserAvailability: Sendable {
 /// The engine's verdict for one incoming event. It never opens anything itself.
 public struct RoutingDecision: Sendable, Hashable {
     public enum Reason: Sendable, Hashable {
-        /// An app rule for the identified source.
+        /// A rule without a site, for the identified source.
         case ruleMatched(ruleID: UUID)
-        /// The same domain rule wins for every URL of the event, whatever the source.
+        /// The same rule with a site and no app wins for every URL of the event, whatever the source.
         case domainRuleMatched(ruleID: UUID)
+        /// The same rule with a site and an app wins for every URL of the event; the app is the identified source.
+        case appAndDomainRuleMatched(ruleID: UUID)
         case routingDisabled
         case sourceUnknown(String)
         case sourceAmbiguous(String)
@@ -55,6 +57,7 @@ extension RoutingDecision.Reason {
         switch self {
         case .ruleMatched: "rule"
         case .domainRuleMatched: "domain rule"
+        case .appAndDomainRuleMatched: "app and domain rule"
         case .routingDisabled: "routing disabled"
         case let .sourceUnknown(reason): "unknown source: \(reason)"
         case let .sourceAmbiguous(reason): "ambiguous source: \(reason)"

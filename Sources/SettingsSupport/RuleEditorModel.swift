@@ -26,20 +26,27 @@ public final class ApplicationList {
     }
 }
 
-/// State and validation for one Add/Edit Rule sheet.
+/// State and validation for one Add/Edit Rule sheet: From (Any app or an app), Links to (Any
+/// website or a site) and Open it in.
 @MainActor
 public final class RuleEditorModel: ObservableObject, Identifiable {
     public enum Mode: Equatable, Sendable {
         case add
-        case edit(RoutingRule.ID)
+        case edit(Rule.ID)
     }
 
     @Published public private(set) var mode: Mode
     @Published public private(set) var apps: [InstalledApplication] = []
     @Published public private(set) var isScanning = false
     @Published public var searchText = ""
-    /// The rule's source, from the list, Choose… or Enter Bundle ID….
+    /// From is Any app. Choosing an app sets it to `false`.
+    @Published public var isAnyApp = false { didSet { notice = nil } }
+    /// The rule's app when From isn't Any app: from the list, Choose… or Enter Bundle ID….
     @Published public private(set) var sourceBundleIdentifier = "" { didSet { notice = nil } }
+    /// Links to is Any website; otherwise the rule's site is `site`.
+    @Published public var isAnyWebsite = true { didSet { notice = nil } }
+    /// The site field, as typed.
+    @Published public var site = "" { didSet { notice = nil } }
     /// Text of the Enter Bundle ID… field.
     @Published public var manualBundleID = ""
     /// Whether the Enter Bundle ID… field is shown (view state lives here).
@@ -48,6 +55,8 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
     @Published public private(set) var browsers: [Browser]
     /// A failure from Choose…/Other… or from saving; cleared by the next change.
     @Published private var notice: String?
+    /// The rule that Add or Save wrote; `nil` until then.
+    public private(set) var savedRuleID: Rule.ID?
 
     private let editor: any ConfigurationEditing
     private let registry: BrowserRegistry
@@ -56,13 +65,17 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
     private var isEnabled = true
     private var subscriptions: Set<AnyCancellable> = []
 
+    /// In add mode, a prefilled app, site or both (a Recent shortcut): an app alone links to Any
+    /// website, a site alone is for Any app. With neither, no app is chosen yet and Links to is Any
+    /// website.
     public init(
         mode: Mode,
         editor: any ConfigurationEditing,
         registry: BrowserRegistry,
         applications: ApplicationList,
         routerBundleIdentifier: String,
-        prefilledSourceBundleIdentifier: String = ""
+        prefilledSourceBundleIdentifier: String = "",
+        prefilledSite: String = ""
     ) {
         self.mode = mode
         self.editor = editor
@@ -71,8 +84,13 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
         self.routerBundleIdentifier = routerBundleIdentifier
         browsers = registry.discoverBrowsers()
         switch mode {
-        case .add: sourceBundleIdentifier = prefilledSourceBundleIdentifier  // a Recent shortcut's app
-        case let .edit(id): prefill(id)
+        case .add:
+            sourceBundleIdentifier = prefilledSourceBundleIdentifier
+            isAnyApp = prefilledSourceBundleIdentifier.isEmpty && !prefilledSite.isEmpty
+            site = prefilledSite
+            isAnyWebsite = prefilledSite.isEmpty
+        case let .edit(id):
+            prefill(id)
         }
         // Validation depends on the live configuration (duplicates, read-only).
         editor.configurationPublisher
@@ -83,7 +101,7 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
     // MARK: - Presentation
 
     public var title: String { mode == .add ? "Add Rule" : "Edit Rule" }
-    public var saveButtonTitle: String { mode == .add ? "Add Rule" : "Save" }
+    public var saveButtonTitle: String { mode == .add ? "Add" : "Save" }
 
     public var filteredApps: [InstalledApplication] {
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -93,15 +111,15 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
         }
     }
 
-    /// The list selection: the app whose bundle ID is the current source, if listed.
+    /// The list selection: the app whose bundle ID is the current source, if listed; `nil` for Any app.
     public var selectedSource: InstalledApplication.ID? {
         get {
-            guard !sourceBundleIdentifier.isEmpty else { return nil }
+            guard !isAnyApp, !sourceBundleIdentifier.isEmpty else { return nil }
             return apps.first { $0.id == sourceBundleIdentifier.lowercased() }?.id
         }
         set {
             guard let newValue, let app = apps.first(where: { $0.id == newValue }) else { return }
-            sourceBundleIdentifier = app.bundleIdentifier
+            chooseApp(app.bundleIdentifier)
         }
     }
 
@@ -116,19 +134,30 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
             browsers: browsers, current: target, catalog: registry.catalog, routerBundleIdentifier: routerBundleIdentifier)
     }
 
-    /// Shown under the form. `nil` while the source or target simply hasn't been chosen yet.
+    /// Shown under the form. `nil` while the app, site or target simply hasn't been given yet, and
+    /// after a successful save (the sheet is closing; the saved rule is not a duplicate of itself).
     public var validationMessage: String? {
         if let notice { return notice }
+        guard savedRuleID == nil else { return nil }
         switch draftError {
-        case nil, .emptySource?, .emptyTarget?: return nil
-        case .duplicateSource?: return "A rule for \(sourceDisplayName) already exists"
-        case let error?: return error.userMessage
+        case nil, .emptySource?, .emptyDomain?, .emptyTarget?:
+            return nil
+        case let .duplicateRule(existing)?:
+            // Today's texts for a rule with only an app or only a site.
+            switch (isAnyApp, isAnyWebsite) {
+            case (false, true): return "A rule for \(sourceDisplayName) already exists"
+            case (true, false): return RuleEditError.duplicateDomain(existing: existing).userMessage
+            default: return RuleEditError.duplicateRule(existing: existing).userMessage
+            }
+        case let error?:
+            return error.userMessage
         }
     }
 
-    /// Set when the source already has a rule: the sheet offers Edit Existing.
-    public var duplicateRuleID: RoutingRule.ID? {
-        if case let .duplicateSource(existing)? = draftError { return existing }
+    /// Set when the same app and site already have a rule: the sheet offers Edit Existing.
+    public var duplicateRuleID: Rule.ID? {
+        guard savedRuleID == nil else { return nil }
+        if case let .duplicateRule(existing)? = draftError { return existing }
         return nil
     }
 
@@ -148,7 +177,7 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
     }
 
     public func applyManualBundleID() {
-        sourceBundleIdentifier = manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines)
+        chooseApp(manualBundleID.trimmingCharacters(in: .whitespacesAndNewlines))
         isEnteringBundleID = false
     }
 
@@ -161,7 +190,7 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
         if !apps.contains(where: { $0.id == id.lowercased() }) {
             apps = sorted(apps + [InstalledApplication(bundleIdentifier: id, name: info.name, url: url, isRunning: false)])
         }
-        sourceBundleIdentifier = id
+        chooseApp(id)
     }
 
     /// Other… in the target picker.
@@ -173,7 +202,7 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
         target = id
     }
 
-    /// Switches the sheet to editing the rule that already exists for this source.
+    /// Switches the sheet to editing the rule that already exists for this app and site.
     public func editExisting() {
         guard let id = duplicateRuleID else { return }
         mode = .edit(id)
@@ -190,13 +219,12 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
         let draft = self.draft
         let router = routerBundleIdentifier
         let mode = self.mode
+        var saved: Rule.ID?
         do {
             try editor.update { config throws(RuleEditError) in
-                switch mode {
-                case .add: try config.addRule(draft, routerBundleIdentifier: router)
-                case let .edit(id): try config.updateRule(id, with: draft, routerBundleIdentifier: router)
-                }
+                saved = try Self.apply(draft, mode: mode, to: &config, routerBundleIdentifier: router)
             }
+            savedRuleID = saved
             return true
         } catch {
             notice = error.userMessage
@@ -206,27 +234,48 @@ public final class RuleEditorModel: ObservableObject, Identifiable {
 
     // MARK: - Private
 
-    private var draft: RuleDraft {
-        RuleDraft(sourceBundleIdentifier: sourceBundleIdentifier, targetBrowserIdentifier: target, isEnabled: isEnabled)
+    private var draft: RoutingRuleDraft {
+        RoutingRuleDraft(
+            sourceBundleIdentifier: isAnyApp ? nil : sourceBundleIdentifier, domain: isAnyWebsite ? nil : site,
+            targetBrowserIdentifier: target, isEnabled: isEnabled)
+    }
+
+    /// The id of the rule added or updated.
+    @discardableResult
+    private static func apply(
+        _ draft: RoutingRuleDraft, mode: Mode, to config: inout AppConfiguration, routerBundleIdentifier: String
+    ) throws(RuleEditError) -> Rule.ID {
+        switch mode {
+        case .add:
+            return try config.addRoutingRule(draft, routerBundleIdentifier: routerBundleIdentifier)
+        case let .edit(id):
+            try config.updateRoutingRule(id, with: draft, routerBundleIdentifier: routerBundleIdentifier)
+            return id
+        }
     }
 
     /// Dry run of the edit against the live configuration.
     private var draftError: RuleEditError? {
         var copy = editor.configuration
         do {
-            switch mode {
-            case .add: try copy.addRule(draft, routerBundleIdentifier: routerBundleIdentifier)
-            case let .edit(id): try copy.updateRule(id, with: draft, routerBundleIdentifier: routerBundleIdentifier)
-            }
+            try Self.apply(draft, mode: mode, to: &copy, routerBundleIdentifier: routerBundleIdentifier)
             return nil
         } catch {
             return error
         }
     }
 
-    private func prefill(_ id: RoutingRule.ID) {
-        guard let rule = editor.configuration.rules.first(where: { $0.id == id }) else { return }
-        sourceBundleIdentifier = rule.sourceBundleIdentifier
+    private func chooseApp(_ id: String) {
+        sourceBundleIdentifier = id
+        isAnyApp = false
+    }
+
+    private func prefill(_ id: Rule.ID) {
+        guard let rule = editor.configuration.routingRules.first(where: { $0.id == id }) else { return }
+        isAnyApp = rule.sourceBundleIdentifier == nil
+        sourceBundleIdentifier = rule.sourceBundleIdentifier ?? ""
+        isAnyWebsite = rule.domain == nil
+        site = rule.domain ?? ""
         target = rule.targetBrowserIdentifier
         isEnabled = rule.isEnabled
     }

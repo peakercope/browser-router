@@ -2,9 +2,9 @@ import Foundation
 
 /// Copy Diagnostic Report: plain text for a bug report. Pure and deterministic.
 ///
-/// Contains **no URLs, no hosts and no domains**: events and the capture show a host *count*, and
-/// domain rules are listed by position as `(domain hidden)`. Every occurrence of the home folder is
-/// replaced with `~`.
+/// Contains **no URLs, no hosts and no domains**: events and the capture show a host *count*, rules
+/// show `(domain hidden)` in place of their site, and the capture names the matched rule by its
+/// position. Every occurrence of the home folder is replaced with `~`.
 public enum DiagnosticReport {
     public struct DefaultHandler: Sendable, Hashable {
         public let name: String
@@ -99,20 +99,14 @@ public enum DiagnosticReport {
             "",
             "Fallback: \(config.fallbackBrowserIdentifier) (\(installed(config.fallbackBrowserIdentifier, inputs)))",
             "",
-            "Rules (\(config.rules.count))",
+            "Rules (\(config.routingRules.count))",
         ]
-        lines += config.rules.isEmpty ? ["  none"] : config.rules.enumerated().map { index, rule in
-            let state = rule.isEnabled ? "enabled" : "disabled"
-            let target = inputs.installedIdentifiers.contains(rule.targetBrowserIdentifier)
-                ? "target installed" : "target NOT installed"
-            return "  \(index + 1). \(rule.sourceBundleIdentifier) → \(rule.targetBrowserIdentifier), \(state), \(target)"
-        }
-
-        lines += ["", "Domain rules (\(config.domainRules.count))"]
-        lines += config.domainRules.isEmpty ? ["  none"] : config.domainRules.enumerated().map { index, rule in
+        lines += config.routingRules.isEmpty ? ["  none"] : config.routingRules.enumerated().map { index, rule in
+            let app = rule.sourceBundleIdentifier ?? "any app"
+            let site = rule.domain == nil ? "any website" : "(domain hidden)"
             let state = rule.isEnabled ? "enabled" : "disabled"
             let target = inputs.installedIdentifiers.contains(rule.targetBrowserIdentifier) ? "installed" : "not installed"
-            return "  \(index + 1). (domain hidden) → \(rule.targetBrowserIdentifier), \(state), \(target)"
+            return "  \(index + 1). \(app) · \(site) → \(rule.targetBrowserIdentifier), \(state), \(target)"
         }
 
         lines += ["", "Browsers (\(inputs.browsers.count))"]
@@ -130,14 +124,14 @@ public enum DiagnosticReport {
 
     // MARK: - Sections
 
-    /// Without hosts (only their count) and without the matched domain rule's domain.
+    /// Without hosts (only their count); the matched rule by its position only.
     private static func captureLines(_ capture: CapturedDetection) -> [String] {
         var lines = [
             "  Captured: \(timestamp(capture.date))",
             "  Input: \(capture.inputKind.rawValue), URLs: \(capture.urlCount), Hosts: \(capture.hosts.count)",
             "  Sender PID: \(capture.senderPID.map(String.init) ?? "none") (audit token: \(yesNo(capture.hasAuditToken)))",
             "  Resolution: \(resolution(capture.resolution))",
-            "  Matched rule: \(matchedRule(capture.matchedRule))",
+            "  Matched rule: \(capture.matchedRule.map { "rule \($0.position)" } ?? "none")",
             "  Reason: \(capture.reason)",
             "  Browser: \(capture.intendedBrowserIdentifier ?? "none")",
             "  Trace (\(capture.trace.count))",
@@ -146,14 +140,6 @@ public enum DiagnosticReport {
             "    pid \(step.pid)  \(step.executablePath ?? "-")  \(step.runningApplicationBundleID ?? "-")  \(step.note)"
         }
         return lines
-    }
-
-    private static func matchedRule(_ rule: MatchedRule?) -> String {
-        switch rule {
-        case nil: "none"
-        case let .app(source)?: source
-        case let .domain(position, _)?: "domain rule \(position)"
-        }
     }
 
     private static func resolution(_ resolution: SourceResolution?) -> String {

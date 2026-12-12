@@ -1,15 +1,18 @@
 import Foundation
 import RouterCore
 
-/// One item of a Recent entry's submenu: New/Edit Rule for the entry's app or one of its hosts.
+/// One item of a Recent entry's submenu: New/Edit Rule for the entry's app, one of its hosts, or both.
 public struct RecentRuleShortcut: Identifiable, Hashable, Sendable {
     public enum Action: Hashable, Sendable {
-        /// Add sheet prefilled with the app; no browser chosen.
+        /// Add sheet prefilled with the app and Any website; no browser chosen.
         case newAppRule(sourceBundleIdentifier: String)
-        case editAppRule(RoutingRule.ID)
-        /// Add Domain Rule sheet prefilled with the host exactly as shown; no browser chosen.
+        case editAppRule(Rule.ID)
+        /// Add sheet prefilled with Any app and the host exactly as shown; no browser chosen.
         case newDomainRule(domain: String)
-        case editDomainRule(DomainRule.ID)
+        case editDomainRule(Rule.ID)
+        /// Add sheet prefilled with the app and the host exactly as shown; no browser chosen.
+        case newAppAndDomainRule(sourceBundleIdentifier: String, domain: String)
+        case editAppAndDomainRule(Rule.ID)
     }
 
     public let title: String
@@ -19,21 +22,31 @@ public struct RecentRuleShortcut: Identifiable, Hashable, Sendable {
 
 /// Turns a Recent entry into its shortcut items. Nothing here changes the configuration.
 public enum RecentRuleShortcuts {
-    /// The app item first (never for Browser Router), then one item per host of a link event.
-    /// Rejected input gets none; hosts no domain rule could match (IP addresses, `?`) are skipped.
+    /// The app item first, then for each host of a link event the site item and the app-and-site item.
+    /// No app items for an unknown sender or Browser Router. Rejected input gets none; hosts no site
+    /// rule could match (IP addresses, `?`) are skipped. Edit opens the first such rule in file order,
+    /// enabled or not.
     public static func items(
         for event: RoutingEvent, configuration: AppConfiguration, routerBundleIdentifier: String
     ) -> [RecentRuleShortcut] {
         if case .rejected = event.outcome { return [] }
+        let rules = configuration.routingRules
         var items: [RecentRuleShortcut] = []
 
+        var app: (bundleIdentifier: String, name: String)?
         if let source = event.sourceBundleIdentifier, !source.isEmpty, !same(source, routerBundleIdentifier) {
-            let name = event.sourceName ?? source
-            if let rule = configuration.rules.first(where: { same($0.sourceBundleIdentifier, source) }) {
-                items.append(RecentRuleShortcut(title: "Edit Rule for \(name)…", action: .editAppRule(rule.id)))
+            app = (source, event.sourceName ?? source)
+        }
+        func isRule(_ rule: Rule, forApp source: String) -> Bool {
+            rule.sourceBundleIdentifier.map { same($0, source) } ?? false
+        }
+
+        if let app {
+            if let rule = rules.first(where: { $0.domain == nil && isRule($0, forApp: app.bundleIdentifier) }) {
+                items.append(RecentRuleShortcut(title: "Edit Rule for \(app.name)…", action: .editAppRule(rule.id)))
             } else {
                 items.append(RecentRuleShortcut(
-                    title: "New Rule for \(name)…", action: .newAppRule(sourceBundleIdentifier: source)))
+                    title: "New Rule for \(app.name)…", action: .newAppRule(sourceBundleIdentifier: app.bundleIdentifier)))
             }
         }
 
@@ -41,10 +54,22 @@ public enum RecentRuleShortcuts {
         var seen: Set<DomainName> = []
         for host in event.hosts {
             guard let name = DomainName(host), seen.insert(name).inserted else { continue }
-            if let rule = configuration.domainRules.first(where: { DomainName($0.domain) == name }) {
-                items.append(RecentRuleShortcut(title: "Edit Rule for \(rule.domain)…", action: .editDomainRule(rule.id)))
+            func isRuleForSite(_ rule: Rule) -> Bool { rule.domain.flatMap(DomainName.init) == name }
+
+            if let rule = rules.first(where: { $0.sourceBundleIdentifier == nil && isRuleForSite($0) }), let domain = rule.domain {
+                items.append(RecentRuleShortcut(title: "Edit Rule for \(domain)…", action: .editDomainRule(rule.id)))
             } else {
                 items.append(RecentRuleShortcut(title: "New Rule for \(host)…", action: .newDomainRule(domain: host)))
+            }
+
+            guard let app else { continue }
+            if let rule = rules.first(where: { isRule($0, forApp: app.bundleIdentifier) && isRuleForSite($0) }), let domain = rule.domain {
+                items.append(RecentRuleShortcut(
+                    title: "Edit Rule for \(app.name) and \(domain)…", action: .editAppAndDomainRule(rule.id)))
+            } else {
+                items.append(RecentRuleShortcut(
+                    title: "New Rule for \(app.name) and \(host)…",
+                    action: .newAppAndDomainRule(sourceBundleIdentifier: app.bundleIdentifier, domain: host)))
             }
         }
         return items

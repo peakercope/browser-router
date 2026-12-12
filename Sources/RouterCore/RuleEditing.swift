@@ -1,25 +1,16 @@
 import Foundation
 
-/// What the Add/Edit sheet produces.
-public struct RuleDraft: Equatable, Sendable {
-    public var sourceBundleIdentifier: String
+/// What the Add/Edit Rule sheet produces for `routingRules`. `nil` means Any app or Any website.
+public struct RoutingRuleDraft: Equatable, Sendable {
+    public var sourceBundleIdentifier: String?
+    public var domain: String?
     public var targetBrowserIdentifier: String
     public var isEnabled: Bool = true
 
-    public init(sourceBundleIdentifier: String, targetBrowserIdentifier: String, isEnabled: Bool = true) {
+    public init(
+        sourceBundleIdentifier: String?, domain: String?, targetBrowserIdentifier: String, isEnabled: Bool = true
+    ) {
         self.sourceBundleIdentifier = sourceBundleIdentifier
-        self.targetBrowserIdentifier = targetBrowserIdentifier
-        self.isEnabled = isEnabled
-    }
-}
-
-/// What the Add/Edit Domain Rule sheet produces.
-public struct DomainRuleDraft: Equatable, Sendable {
-    public var domain: String
-    public var targetBrowserIdentifier: String
-    public var isEnabled: Bool = true
-
-    public init(domain: String, targetBrowserIdentifier: String, isEnabled: Bool = true) {
         self.domain = domain
         self.targetBrowserIdentifier = targetBrowserIdentifier
         self.isEnabled = isEnabled
@@ -31,120 +22,105 @@ public enum RuleEditError: Error, Equatable, Sendable {
     case emptySource, emptyTarget
     /// Not reverse-DNS-ish: `[A-Za-z0-9.-]+` with at least one ".".
     case invalidBundleIdentifier(String)
-    /// The UI refuses a second rule for the same source, enabled or not.
-    case duplicateSource(existing: RoutingRule.ID)
     /// Routing to or from Browser Router itself would loop.
     case targetIsRouter, sourceIsRouter
-    case ruleNotFound(RoutingRule.ID)
+    case ruleNotFound(Rule.ID)
     case emptyDomain
     /// Not a valid domain name (`DomainName`), with the trimmed text.
     case invalidDomain(String)
-    /// The UI refuses a second domain rule with the same canonical domain, enabled or not.
-    case duplicateDomain(existing: DomainRule.ID)
-    case domainRuleNotFound(DomainRule.ID)
+    /// Its message is the Add/Edit sheet's text for a second rule for any app with the same site.
+    case duplicateDomain(existing: Rule.ID)
+    /// A rule for Any app and Any website.
+    case noCondition
+    /// The UI refuses a second rule with the same app (or Any) and the same canonical site (or Any),
+    /// enabled or not.
+    case duplicateRule(existing: Rule.ID)
 }
 
 /// Editing operations used by Settings. Identifiers are trimmed and stored as entered, but
 /// compared case-insensitively. Installation is not required.
 extension AppConfiguration {
-    @discardableResult
-    public mutating func addRule(
-        _ draft: RuleDraft, routerBundleIdentifier: String
-    ) throws(RuleEditError) -> RoutingRule.ID {
-        let (source, target) = try validated(draft, editing: nil, routerBundleIdentifier: routerBundleIdentifier)
-        let rule = RoutingRule(sourceBundleIdentifier: source, targetBrowserIdentifier: target, isEnabled: draft.isEnabled)
-        rules.append(rule)
-        return rule.id
-    }
-
-    /// Keeps the rule's id and position. The duplicate check ignores the rule being edited.
-    public mutating func updateRule(
-        _ id: RoutingRule.ID, with draft: RuleDraft, routerBundleIdentifier: String
-    ) throws(RuleEditError) {
-        guard let index = rules.firstIndex(where: { $0.id == id }) else { throw .ruleNotFound(id) }
-        let (source, target) = try validated(draft, editing: id, routerBundleIdentifier: routerBundleIdentifier)
-        rules[index].sourceBundleIdentifier = source
-        rules[index].targetBrowserIdentifier = target
-        rules[index].isEnabled = draft.isEnabled
-    }
-
-    public mutating func removeRules(_ ids: Set<RoutingRule.ID>) {
-        rules.removeAll { ids.contains($0.id) }
-    }
-
-    public mutating func setRuleEnabled(_ id: RoutingRule.ID, _ enabled: Bool) throws(RuleEditError) {
-        guard let index = rules.firstIndex(where: { $0.id == id }) else { throw .ruleNotFound(id) }
-        rules[index].isEnabled = enabled
-    }
-
     public mutating func setFallbackBrowser(_ id: String, routerBundleIdentifier: String) throws(RuleEditError) {
         fallbackBrowserIdentifier = try Self.validatedTarget(id, routerBundleIdentifier: routerBundleIdentifier)
     }
 
-    // MARK: - Domain rules
+    // MARK: - Routing rules
 
-    /// The domain is stored trimmed, as entered; it is compared in its `DomainName` canonical form.
+    /// Values are stored trimmed, as entered; a condition set to Any is stored as `nil`.
     @discardableResult
-    public mutating func addDomainRule(
-        _ draft: DomainRuleDraft, routerBundleIdentifier: String
-    ) throws(RuleEditError) -> DomainRule.ID {
-        let (domain, target) = try validated(draft, editing: nil, routerBundleIdentifier: routerBundleIdentifier)
-        let rule = DomainRule(domain: domain, targetBrowserIdentifier: target, isEnabled: draft.isEnabled)
-        domainRules.append(rule)
+    public mutating func addRoutingRule(
+        _ draft: RoutingRuleDraft, routerBundleIdentifier: String
+    ) throws(RuleEditError) -> Rule.ID {
+        let rule = try validated(draft, editing: nil, routerBundleIdentifier: routerBundleIdentifier)
+        routingRules.append(rule)
         return rule.id
     }
 
-    /// Keeps the domain rule's id and position. The duplicate check ignores the rule being edited.
-    public mutating func updateDomainRule(
-        _ id: DomainRule.ID, with draft: DomainRuleDraft, routerBundleIdentifier: String
+    /// Keeps the rule's id and position; a condition can change to or from Any. The duplicate check
+    /// ignores the rule being edited.
+    public mutating func updateRoutingRule(
+        _ id: Rule.ID, with draft: RoutingRuleDraft, routerBundleIdentifier: String
     ) throws(RuleEditError) {
-        guard let index = domainRules.firstIndex(where: { $0.id == id }) else { throw .domainRuleNotFound(id) }
-        let (domain, target) = try validated(draft, editing: id, routerBundleIdentifier: routerBundleIdentifier)
-        domainRules[index].domain = domain
-        domainRules[index].targetBrowserIdentifier = target
-        domainRules[index].isEnabled = draft.isEnabled
+        guard let index = routingRules.firstIndex(where: { $0.id == id }) else { throw .ruleNotFound(id) }
+        var rule = try validated(draft, editing: id, routerBundleIdentifier: routerBundleIdentifier)
+        rule.id = id
+        routingRules[index] = rule
     }
 
-    public mutating func removeDomainRules(_ ids: Set<DomainRule.ID>) {
-        domainRules.removeAll { ids.contains($0.id) }
+    public mutating func removeRoutingRules(_ ids: Set<Rule.ID>) {
+        routingRules.removeAll { ids.contains($0.id) }
     }
 
-    public mutating func setDomainRuleEnabled(_ id: DomainRule.ID, _ enabled: Bool) throws(RuleEditError) {
-        guard let index = domainRules.firstIndex(where: { $0.id == id }) else { throw .domainRuleNotFound(id) }
-        domainRules[index].isEnabled = enabled
+    public mutating func setRoutingRuleEnabled(_ id: Rule.ID, _ enabled: Bool) throws(RuleEditError) {
+        guard let index = routingRules.firstIndex(where: { $0.id == id }) else { throw .ruleNotFound(id) }
+        routingRules[index].isEnabled = enabled
     }
 
     // MARK: - Validation
 
+    /// A new rule from `draft`, after these checks: at least one condition, then the app, the site,
+    /// duplicates and the target, in that order. Duplicates depend only on the conditions, so the
+    /// editor can offer the existing rule before a browser is chosen.
     private func validated(
-        _ draft: RuleDraft, editing editedID: RoutingRule.ID?, routerBundleIdentifier: String
-    ) throws(RuleEditError) -> (source: String, target: String) {
-        let source = draft.sourceBundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !source.isEmpty else { throw .emptySource }
-        guard Self.isValidBundleIdentifier(source) else { throw .invalidBundleIdentifier(source) }
-        guard !Self.same(source, routerBundleIdentifier) else { throw .sourceIsRouter }
+        _ draft: RoutingRuleDraft, editing editedID: Rule.ID?, routerBundleIdentifier: String
+    ) throws(RuleEditError) -> Rule {
+        guard draft.sourceBundleIdentifier != nil || draft.domain != nil else { throw .noCondition }
+
+        var source: String?
+        if let value = draft.sourceBundleIdentifier {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw .emptySource }
+            guard Self.isValidBundleIdentifier(trimmed) else { throw .invalidBundleIdentifier(trimmed) }
+            guard !Self.same(trimmed, routerBundleIdentifier) else { throw .sourceIsRouter }
+            source = trimmed
+        }
+
+        var domain: String?
+        var name: DomainName?
+        if let value = draft.domain {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { throw .emptyDomain }
+            guard let parsed = DomainName(trimmed) else { throw .invalidDomain(trimmed) }
+            domain = trimmed
+            name = parsed
+        }
+
+        // An empty condition in the file isn't Any, so it never equals a condition set to Any.
+        if let existing = routingRules.first(where: { rule in
+            guard rule.id != editedID else { return false }
+            let sameApp = switch (rule.sourceBundleIdentifier, source) {
+            case (nil, nil): true
+            case let (lhs?, rhs?): Self.same(lhs, rhs)
+            default: false
+            }
+            let sameSite = name == nil ? rule.domain == nil : rule.domainName == name
+            return sameApp && sameSite
+        }) {
+            throw .duplicateRule(existing: existing.id)
+        }
 
         let target = try Self.validatedTarget(draft.targetBrowserIdentifier, routerBundleIdentifier: routerBundleIdentifier)
-
-        if let existing = rules.first(where: { $0.id != editedID && Self.same($0.sourceBundleIdentifier, source) }) {
-            throw .duplicateSource(existing: existing.id)
-        }
-        return (source, target)
-    }
-
-    private func validated(
-        _ draft: DomainRuleDraft, editing editedID: DomainRule.ID?, routerBundleIdentifier: String
-    ) throws(RuleEditError) -> (domain: String, target: String) {
-        let domain = draft.domain.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !domain.isEmpty else { throw .emptyDomain }
-        guard let name = DomainName(domain) else { throw .invalidDomain(domain) }
-
-        let target = try Self.validatedTarget(draft.targetBrowserIdentifier, routerBundleIdentifier: routerBundleIdentifier)
-
-        if let existing = domainRules.first(where: { $0.id != editedID && DomainName($0.domain) == name }) {
-            throw .duplicateDomain(existing: existing.id)
-        }
-        return (domain, target)
+        return Rule(sourceBundleIdentifier: source, domain: domain, targetBrowserIdentifier: target, isEnabled: draft.isEnabled)
     }
 
     private static func validatedTarget(_ value: String, routerBundleIdentifier: String) throws(RuleEditError) -> String {

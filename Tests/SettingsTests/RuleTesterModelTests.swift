@@ -35,8 +35,8 @@ private var chromeInstalled: FakeCatalog {
 @MainActor
 @Suite("RuleTesterModel")
 struct RuleTesterModelTests {
-    private let slackToEdge = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
-    private let meetToChrome = DomainRule(domain: "meet.google.com", targetBrowserIdentifier: chromeID)
+    private let slackToEdge = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
+    private let meetToChrome = Rule(domain: "meet.google.com", targetBrowserIdentifier: chromeID)
 
     // MARK: Inputs
 
@@ -59,33 +59,115 @@ struct RuleTesterModelTests {
     @Test func domainRule() async {
         let (model, _) = await makeTester(AppConfiguration(domainRules: [meetToChrome]), catalog: chromeInstalled)
         model.urlText = "https://meet.google.com/abc-defg-hij"
-        #expect(model.result == .decided(browser: "Google Chrome", reason: "Domain rule meet.google.com", note: nil))
+        #expect(model.result == .decided(browser: "Google Chrome", reason: "Rule for meet.google.com", note: nil))
     }
 
-    @Test func domainRuleWinsOverTheChosenAppsRule() async {
+    @Test func aSiteOverridesTheChosenAppsRule() async {
         let config = AppConfiguration(rules: [slackToEdge], domainRules: [meetToChrome])
         let (model, _) = await makeTester(config, catalog: chromeInstalled)
         model.selectedApplication = slackID.lowercased()
         model.urlText = "https://meet.google.com/abc"
         #expect(model.result == .decided(
-            browser: "Google Chrome", reason: "Domain rule meet.google.com",
-            note: "The app rule for Slack was not used because a domain rule matched"))
+            browser: "Google Chrome", reason: "Rule for meet.google.com",
+            note: "The rule for Slack was not used because a more specific rule matched"))
     }
 
     @Test func disabledAppRuleGivesNoNote() async {
-        let disabled = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
+        let disabled = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
         let (model, _) = await makeTester(
             AppConfiguration(rules: [disabled], domainRules: [meetToChrome]), catalog: chromeInstalled)
         model.selectedApplication = slackID.lowercased()
         model.urlText = "https://meet.google.com/abc"
-        #expect(model.result == .decided(browser: "Google Chrome", reason: "Domain rule meet.google.com", note: nil))
+        #expect(model.result == .decided(browser: "Google Chrome", reason: "Rule for meet.google.com", note: nil))
     }
 
     @Test func appRule() async {
         let (model, _) = await makeTester(AppConfiguration(rules: [slackToEdge], domainRules: [meetToChrome]))
         model.selectedApplication = slackID.lowercased()
         model.urlText = "https://example.com/page?token=secret#frag"
-        #expect(model.result == .decided(browser: "Microsoft Edge", reason: "App rule for Slack", note: nil))
+        #expect(model.result == .decided(browser: "Microsoft Edge", reason: "Rule for Slack", note: nil))
+    }
+
+    @Test func appAndSiteRule() async {
+        let rule = Rule(sourceBundleIdentifier: slackID, domain: "github.com", targetBrowserIdentifier: chromeID)
+        let (model, _) = await makeTester(AppConfiguration(routingRules: [rule]), catalog: chromeInstalled)
+        model.selectedApplication = slackID.lowercased()
+        model.urlText = "https://gist.github.com/abc"
+        #expect(model.result == .decided(browser: "Google Chrome", reason: "Rule for Slack and github.com", note: nil))
+    }
+
+    @Test func appAndSiteOverrideASite() async {
+        let config = AppConfiguration(routingRules: [
+            Rule(domain: "github.com", targetBrowserIdentifier: edgeID),
+            Rule(sourceBundleIdentifier: slackID, domain: "GitHub.com", targetBrowserIdentifier: chromeID),
+        ])
+        let (model, _) = await makeTester(config, catalog: chromeInstalled)
+        model.selectedApplication = slackID.lowercased()
+        model.urlText = "https://github.com/x"
+        #expect(model.result == .decided(
+            browser: "Google Chrome", reason: "Rule for Slack and GitHub.com",
+            note: "The rule for github.com was not used because a more specific rule matched"))
+    }
+
+    @Test func aLongerSiteOverridesAppAndSite() async {
+        let config = AppConfiguration(routingRules: [
+            Rule(sourceBundleIdentifier: slackID, domain: "github.com", targetBrowserIdentifier: chromeID),
+            Rule(domain: "gist.github.com", targetBrowserIdentifier: edgeID),
+        ])
+        let (model, _) = await makeTester(config, catalog: chromeInstalled)
+        model.selectedApplication = slackID.lowercased()
+        model.urlText = "https://gist.github.com/abc"
+        #expect(model.result == .decided(
+            browser: "Microsoft Edge", reason: "Rule for gist.github.com",
+            note: "The rule for Slack and github.com was not used because a more specific rule matched"))
+    }
+
+    @Test func aLongerSiteOverridesASiteForAnUnknownSender() async {
+        let config = AppConfiguration(routingRules: [
+            Rule(domain: "github.com", targetBrowserIdentifier: edgeID),
+            Rule(domain: "gist.github.com", targetBrowserIdentifier: chromeID),
+        ])
+        let (model, _) = await makeTester(config, catalog: chromeInstalled)
+        model.urlText = "https://gist.github.com/abc"
+        #expect(model.result == .decided(
+            browser: "Google Chrome", reason: "Rule for gist.github.com",
+            note: "The rule for github.com was not used because a more specific rule matched"))
+    }
+
+    /// The note names the rule the engine picks without the winner: the next one in check order only.
+    @Test func theNoteNamesTheNextRuleOnly() async {
+        let config = AppConfiguration(routingRules: [
+            Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID),
+            Rule(domain: "github.com", targetBrowserIdentifier: safariID),
+            Rule(sourceBundleIdentifier: slackID, domain: "github.com", targetBrowserIdentifier: chromeID),
+        ])
+        let (model, _) = await makeTester(config, catalog: chromeInstalled)
+        model.selectedApplication = slackID.lowercased()
+        model.urlText = "https://github.com"
+        if case let .decided(_, _, note) = model.result {
+            #expect(note == "The rule for github.com was not used because a more specific rule matched")
+        } else {
+            Issue.record("expected a decision")
+        }
+    }
+
+    /// Duplicates of the winning rule are not less specific, so they never appear in the note.
+    @Test func duplicatesOfTheWinningRuleGiveNoNote() async {
+        let apps = AppConfiguration(routingRules: [
+            Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID), Rule(sourceBundleIdentifier: slackID.uppercased(), targetBrowserIdentifier: safariID),
+        ])
+        let (appModel, _) = await makeTester(apps)
+        appModel.selectedApplication = slackID.lowercased()
+        appModel.urlText = "https://example.com"
+        #expect(appModel.result == .decided(browser: "Microsoft Edge", reason: "Rule for Slack", note: nil))
+
+        let sites = AppConfiguration(routingRules: [
+            Rule(domain: "github.com", targetBrowserIdentifier: edgeID),
+            Rule(domain: "GitHub.com.", targetBrowserIdentifier: safariID),
+        ])
+        let (siteModel, _) = await makeTester(sites)
+        siteModel.urlText = "https://github.com"
+        #expect(siteModel.result == .decided(browser: "Microsoft Edge", reason: "Rule for github.com", note: nil))
     }
 
     @Test func noRuleForTheApp() async {
@@ -115,7 +197,7 @@ struct RuleTesterModelTests {
         model.urlText = "https://meet.google.com/abc"
         #expect(model.result == .decided(
             browser: "\(chromeID) is not installed. You would be asked whether to open the link in Safari.",
-            reason: "Domain rule meet.google.com", note: nil))
+            reason: "Rule for meet.google.com", note: nil))
     }
 
     @Test func browserNotInstalledWithoutAnAlternative() async {
@@ -126,7 +208,7 @@ struct RuleTesterModelTests {
         model.urlText = "https://example.com"
         #expect(model.result == .decided(
             browser: "\(edgeID) is not installed. You would be asked what to do; no other browser is available.",
-            reason: "App rule for Slack", note: nil))
+            reason: "Rule for Slack", note: nil))
     }
 
     @Test(arguments: [
@@ -144,7 +226,7 @@ struct RuleTesterModelTests {
     @Test func surroundingWhitespaceIsIgnored() async {
         let (model, _) = await makeTester(AppConfiguration(domainRules: [meetToChrome]), catalog: chromeInstalled)
         model.urlText = "  https://meet.google.com/abc\n"
-        #expect(model.result == .decided(browser: "Google Chrome", reason: "Domain rule meet.google.com", note: nil))
+        #expect(model.result == .decided(browser: "Google Chrome", reason: "Rule for meet.google.com", note: nil))
     }
 
     // MARK: Live configuration
@@ -158,7 +240,7 @@ struct RuleTesterModelTests {
         let subscription = model.objectWillChange.sink { changed = true }
         editor.externalChange(AppConfiguration(domainRules: [meetToChrome]))
         #expect(changed)
-        #expect(model.result == .decided(browser: "Google Chrome", reason: "Domain rule meet.google.com", note: nil))
+        #expect(model.result == .decided(browser: "Google Chrome", reason: "Rule for meet.google.com", note: nil))
         subscription.cancel()
     }
 

@@ -29,7 +29,7 @@ private let slack = SourceApplication(
     bundleIdentifier: slackID, name: "Slack", bundlePath: "/Applications/Slack.app", matchedPID: 4242)
 
 private func detection(
-    resolution: SourceResolution?, rule: MatchedRule? = .app(sourceBundleIdentifier: slackID), browser: String? = edgeID,
+    resolution: SourceResolution?, rule: MatchedRule? = .app(position: 1, sourceBundleIdentifier: slackID), browser: String? = edgeID,
     reason: String = "rule"
 ) -> CapturedDetection {
     CapturedDetection(
@@ -255,6 +255,18 @@ struct DiagnosticsModelTests {
         let values = Dictionary(uniqueKeysWithValues: h.model.captureFields.map { ($0.label, $0.value) })
         #expect(values["Rule"] == "Domain: meet.google.com")
         #expect(values["Reason"] == "domain rule")
+    }
+
+    @Test func capturedAppAndDomainRuleShowsTheAppAndTheDomainOnScreen() {
+        let h = Harness()
+        h.model.startCapture()
+        h.diagnostics.deliver(detection(
+            resolution: .identified(slack, method: .senderIsApplication, confidence: .high),
+            rule: .appAndDomain(position: 1, sourceBundleIdentifier: slackID, domain: "meet.google.com"),
+            reason: "app and domain rule"))
+        let values = Dictionary(uniqueKeysWithValues: h.model.captureFields.map { ($0.label, $0.value) })
+        #expect(values["Rule"] == "App and domain: \(slackID) · meet.google.com")
+        #expect(values["Reason"] == "app and domain rule")
     }
 
     @Test func capturedRejectedInputIsNotResolved() {

@@ -243,12 +243,13 @@ public final class DiagnosticsModel: ObservableObject {
         ]
     }
 
-    /// On screen only: the domain is shown here, never in the diagnostic report.
+    /// On screen only: the site is shown here, never in the diagnostic report.
     private static func ruleText(_ rule: MatchedRule?) -> String {
         switch rule {
         case nil: "none"
-        case let .app(source)?: "App: \(source)"
+        case let .app(_, source)?: "App: \(source)"
         case let .domain(_, domain)?: "Domain: \(domain)"
+        case let .appAndDomain(_, source, domain)?: "App and domain: \(source) · \(domain)"
         }
     }
 

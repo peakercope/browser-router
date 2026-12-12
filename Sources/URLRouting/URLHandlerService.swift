@@ -177,14 +177,20 @@ public final class URLHandlerService {
     }
 
     private static func matchedRule(of decision: RoutingDecision, in configuration: AppConfiguration) -> MatchedRule? {
+        let ruleID: UUID
         switch decision.reason {
-        case let .ruleMatched(ruleID):
-            return configuration.rules.first { $0.id == ruleID }.map { .app(sourceBundleIdentifier: $0.sourceBundleIdentifier) }
-        case let .domainRuleMatched(ruleID):
-            guard let index = configuration.domainRules.firstIndex(where: { $0.id == ruleID }) else { return nil }
-            return .domain(position: index + 1, domain: configuration.domainRules[index].domain)
+        case let .ruleMatched(id), let .domainRuleMatched(id), let .appAndDomainRuleMatched(id):
+            ruleID = id
         default:
             return nil
+        }
+        guard let index = configuration.routingRules.firstIndex(where: { $0.id == ruleID }) else { return nil }
+        let rule = configuration.routingRules[index]
+        switch (rule.sourceBundleIdentifier, rule.domain) {
+        case let (source?, domain?): return .appAndDomain(position: index + 1, sourceBundleIdentifier: source, domain: domain)
+        case let (source?, nil): return .app(position: index + 1, sourceBundleIdentifier: source)
+        case let (nil, domain?): return .domain(position: index + 1, domain: domain)
+        case (nil, nil): return nil
         }
     }
 

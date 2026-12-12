@@ -15,14 +15,16 @@ private func makeEditor(
     _ mode: RuleEditorModel.Mode = .add,
     config: AppConfiguration = AppConfiguration(),
     catalog: FakeCatalog = .standard,
-    apps: [InstalledApplication] = installedApps
+    apps: [InstalledApplication] = installedApps,
+    prefilledSource: String = "",
+    prefilledSite: String = ""
 ) async -> (RuleEditorModel, FakeEditor) {
     let editor = FakeEditor(config)
     let model = RuleEditorModel(
         mode: mode, editor: editor,
         registry: BrowserRegistry(catalog: catalog, ownBundleIdentifier: routerID),
         applications: ApplicationList(scanner: FakeScanner(apps: apps)),
-        routerBundleIdentifier: routerID)
+        routerBundleIdentifier: routerID, prefilledSourceBundleIdentifier: prefilledSource, prefilledSite: prefilledSite)
     await model.loadApplications()
     return (model, editor)
 }
@@ -116,7 +118,7 @@ struct RuleEditorModelTests {
         #expect(model.sourceDisplayName == "com.hnc.Discord")
         #expect(model.canSave)
         #expect(model.save())
-        #expect(editor.configuration.rules.map(\.sourceBundleIdentifier) == ["com.hnc.Discord"])
+        #expect(editor.configuration.routingRules.map(\.sourceBundleIdentifier) == ["com.hnc.Discord"])
     }
 
     @Test func invalidManualBundleIDShowsMessage() async {
@@ -180,18 +182,29 @@ struct RuleEditorModelTests {
         #expect(editor.updateCount == 0)
     }
 
+    /// The sheet stays on screen for a moment after Add while it closes: the rule it just saved is
+    /// not shown as a duplicate of itself, and Add can't be pressed again.
+    @Test func noDuplicateWarningAfterASuccessfulAdd() async {
+        let (model, _) = await makeEditor(prefilledSource: slackID, prefilledSite: "github.com")
+        model.target = edgeID
+        #expect(model.save())
+        #expect(model.validationMessage == nil)
+        #expect(model.duplicateRuleID == nil)
+        #expect(!model.canSave)
+    }
+
     @Test func addSavesAndAppendsRule() async {
-        let existing = RoutingRule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: edgeID)
+        let existing = Rule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: edgeID)
         let (model, editor) = await makeEditor(config: AppConfiguration(rules: [existing]))
         model.selectedSource = installedApps[0].id
         model.target = edgeID
         #expect(model.save())
-        #expect(editor.configuration.rules.map(\.sourceBundleIdentifier) == ["com.microsoft.VSCode", slackID])
-        #expect(editor.configuration.rules[1].isEnabled)
+        #expect(editor.configuration.routingRules.map(\.sourceBundleIdentifier) == ["com.microsoft.VSCode", slackID])
+        #expect(editor.configuration.routingRules[1].isEnabled)
     }
 
     @Test func duplicateSourceShowsMessageAndOffersEditExisting() async {
-        let existing = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
+        let existing = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
         let (model, editor) = await makeEditor(config: AppConfiguration(rules: [existing]))
         model.selectedSource = installedApps[0].id
         model.target = safariID
@@ -210,8 +223,8 @@ struct RuleEditorModelTests {
     }
 
     @Test func editModePrefillsAndUpdatesInPlace() async {
-        let rule = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
-        let other = RoutingRule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: edgeID)
+        let rule = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID, isEnabled: false)
+        let other = Rule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: edgeID)
         let (model, editor) = await makeEditor(.edit(rule.id), config: AppConfiguration(rules: [rule, other]))
 
         #expect(model.sourceBundleIdentifier == slackID)
@@ -221,9 +234,9 @@ struct RuleEditorModelTests {
 
         model.target = safariID
         #expect(model.save())
-        #expect(editor.configuration.rules.map(\.id) == [rule.id, other.id])
-        #expect(editor.configuration.rules[0].targetBrowserIdentifier == safariID)
-        #expect(editor.configuration.rules[0].isEnabled == false)  // enabled state preserved
+        #expect(editor.configuration.routingRules.map(\.id) == [rule.id, other.id])
+        #expect(editor.configuration.routingRules[0].targetBrowserIdentifier == safariID)
+        #expect(editor.configuration.routingRules[0].isEnabled == false)  // enabled state preserved
     }
 
     @Test func saveFailureShowsMessageAndKeepsSheetOpen() async {
@@ -246,12 +259,256 @@ struct RuleEditorModelTests {
     }
 
     @Test func titles() async {
-        let rule = RoutingRule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
+        let rule = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: edgeID)
         let (add, _) = await makeEditor()
         let (edit, _) = await makeEditor(.edit(rule.id), config: AppConfiguration(rules: [rule]))
         #expect(add.title == "Add Rule")
-        #expect(add.saveButtonTitle == "Add Rule")
+        #expect(add.saveButtonTitle == "Add")
         #expect(edit.title == "Edit Rule")
         #expect(edit.saveButtonTitle == "Save")
+    }
+}
+
+private let github = "github.com"
+private let domainHint =
+    "Enter a domain like example.com. Subdomains are included, so leave out *., https://, the path and the port."
+
+/// From (Any app or an app) and Links to (Any website or a site).
+@MainActor
+@Suite("RuleEditorModel — app and site")
+struct RuleEditorModelAppAndSiteTests {
+    @Test func aNewSheetHasNoAppChosenAndLinksToAnyWebsite() async {
+        let (model, _) = await makeEditor()
+        #expect(!model.isAnyApp)
+        #expect(model.sourceBundleIdentifier.isEmpty)
+        #expect(model.isAnyWebsite)
+        #expect(model.site.isEmpty)
+        #expect(!model.canSave)
+        #expect(model.validationMessage == nil)
+    }
+
+    @Test func anyAppAndAnyWebsiteAsksForAnAppOrASite() async {
+        let (model, editor) = await makeEditor()
+        model.target = edgeID
+        model.isAnyApp = true
+        #expect(model.validationMessage == "Choose an app or enter a site")
+        #expect(!model.canSave)
+        #expect(!model.save())
+        #expect(editor.updateCount == 0)
+    }
+
+    @Test func choosingAnAppLeavesAnyApp() async {
+        var catalog = FakeCatalog.standard
+        catalog.install("com.example.portable", name: "Portable")
+        let (model, _) = await makeEditor(catalog: catalog)
+        model.isAnyApp = true
+        #expect(model.selectedSource == nil)
+        model.selectedSource = installedApps[0].id
+        #expect(!model.isAnyApp)
+        #expect(model.selectedSource == installedApps[0].id)
+
+        model.isAnyApp = true
+        model.manualBundleID = "com.hnc.Discord"
+        model.applyManualBundleID()
+        #expect(!model.isAnyApp)
+
+        model.isAnyApp = true
+        model.chooseSource(applicationAt: URL(fileURLWithPath: "/Applications/Portable.app"))
+        #expect(!model.isAnyApp)
+        #expect(model.sourceBundleIdentifier == "com.example.portable")
+    }
+
+    @Test func addsARuleForASiteFromAnyApp() async {
+        let (model, editor) = await makeEditor()
+        model.isAnyApp = true
+        model.isAnyWebsite = false
+        model.site = " GitHub.com "
+        model.target = edgeID
+        #expect(model.validationMessage == nil)
+        #expect(model.canSave)
+        #expect(model.save())
+        let saved = editor.configuration.routingRules.last
+        #expect(saved?.sourceBundleIdentifier == nil)
+        #expect(saved?.domain == "GitHub.com")  // trimmed, otherwise as entered
+        #expect(saved?.targetBrowserIdentifier == edgeID)
+    }
+
+    @Test func addsARuleForAnAppAndASite() async {
+        let siteRule = Rule(domain: github, targetBrowserIdentifier: safariID)
+        let (model, editor) = await makeEditor(config: AppConfiguration(routingRules: [siteRule]))
+        model.selectedSource = installedApps[0].id
+        model.isAnyWebsite = false
+        model.site = github
+        model.target = edgeID
+        #expect(model.validationMessage == nil)
+        #expect(model.save())
+        let rules = editor.configuration.routingRules
+        #expect(rules.count == 2)
+        #expect(rules[1].sourceBundleIdentifier == slackID)
+        #expect(rules[1].domain == github)
+        #expect(rules[1].targetBrowserIdentifier == edgeID)
+    }
+
+    @Test func anEmptySiteBlocksAddWithoutAMessage() async {
+        let (model, _) = await makeEditor()
+        model.selectedSource = installedApps[0].id
+        model.target = edgeID
+        model.isAnyWebsite = false
+        #expect(model.validationMessage == nil)
+        #expect(!model.canSave)
+    }
+
+    @Test(arguments: ["https://github.com/x", "*.github.com", "github.com:443", "not a site"])
+    func anInvalidSiteShowsTheDomainHint(site: String) async {
+        let (model, _) = await makeEditor()
+        model.selectedSource = installedApps[0].id
+        model.target = edgeID
+        model.isAnyWebsite = false
+        model.site = site
+        #expect(model.validationMessage == domainHint)
+        #expect(!model.canSave)
+    }
+
+    @Test func appAndTargetErrorsKeepTodaysTexts() async {
+        var catalog = FakeCatalog.standard
+        catalog.install(routerID, name: "Browser Router")
+        let (model, _) = await makeEditor(catalog: catalog)
+        model.isAnyWebsite = false
+        model.site = github
+        model.target = edgeID
+        model.manualBundleID = "discord"
+        model.applyManualBundleID()
+        #expect(model.validationMessage == "“discord” isn't a valid bundle identifier")
+        model.manualBundleID = routerID
+        model.applyManualBundleID()
+        #expect(model.validationMessage == "Browser Router can't be a rule's source application")
+        model.isAnyApp = true
+        model.chooseTarget(applicationAt: URL(fileURLWithPath: "/Applications/Browser Router.app"))
+        #expect(model.validationMessage == "Browser Router can't open links itself; choose another browser")
+        #expect(!model.canSave)
+    }
+
+    @Test func aDuplicateSiteRuleOffersEditExisting() async {
+        let existing = Rule(domain: "GitHub.com.", targetBrowserIdentifier: safariID, isEnabled: false)
+        let (model, editor) = await makeEditor(config: AppConfiguration(routingRules: [existing]))
+        model.isAnyApp = true
+        model.isAnyWebsite = false
+        model.site = github
+        model.target = edgeID
+        #expect(model.validationMessage == "A rule for this domain already exists")
+        #expect(model.duplicateRuleID == existing.id)
+        #expect(!model.canSave)
+        #expect(!model.save())
+        #expect(editor.updateCount == 0)
+
+        model.editExisting()
+        #expect(model.mode == .edit(existing.id))
+        #expect(model.isAnyApp)
+        #expect(!model.isAnyWebsite)
+        #expect(model.site == "GitHub.com.")
+        #expect(model.target == safariID)
+        #expect(model.validationMessage == nil)
+        #expect(model.canSave)
+    }
+
+    @Test func aDuplicateAppAndSiteRuleOffersEditExisting() async {
+        let siteRule = Rule(domain: github, targetBrowserIdentifier: safariID)
+        let existing = Rule(sourceBundleIdentifier: slackID.uppercased(), domain: github, targetBrowserIdentifier: safariID)
+        let (model, _) = await makeEditor(config: AppConfiguration(routingRules: [siteRule, existing]))
+        model.selectedSource = installedApps[0].id
+        model.isAnyWebsite = false
+        model.site = github
+        model.target = edgeID
+        #expect(model.validationMessage == "A rule for this app and site already exists")
+        #expect(model.duplicateRuleID == existing.id)
+        #expect(!model.canSave)
+    }
+
+    @Test func aDuplicateIsOfferedBeforeABrowserIsChosen() async {
+        let existing = Rule(sourceBundleIdentifier: slackID, domain: github, targetBrowserIdentifier: safariID)
+        let (model, _) = await makeEditor(config: AppConfiguration(routingRules: [existing]))
+        model.selectedSource = installedApps[0].id
+        model.isAnyWebsite = false
+        model.site = github
+        #expect(model.target.isEmpty)
+        #expect(model.validationMessage == "A rule for this app and site already exists")
+        #expect(model.duplicateRuleID == existing.id)
+        #expect(!model.canSave)
+    }
+
+    @Test func aPrefilledAppLinksToAnyWebsite() async {
+        let (model, _) = await makeEditor(prefilledSource: slackID)
+        #expect(!model.isAnyApp)
+        #expect(model.sourceBundleIdentifier == slackID)
+        #expect(model.isAnyWebsite)
+    }
+
+    @Test func aPrefilledSiteIsForAnyApp() async {
+        let (model, _) = await makeEditor(prefilledSite: github)
+        #expect(model.isAnyApp)
+        #expect(!model.isAnyWebsite)
+        #expect(model.site == github)
+        model.target = edgeID
+        #expect(model.canSave)
+    }
+
+    @Test func aPrefilledAppAndSite() async {
+        let (model, _) = await makeEditor(prefilledSource: slackID, prefilledSite: github)
+        #expect(!model.isAnyApp)
+        #expect(model.sourceBundleIdentifier == slackID)
+        #expect(!model.isAnyWebsite)
+        #expect(model.site == github)
+    }
+
+    @Test func editingCanChangeAConditionToOrFromAny() async {
+        let siteRule = Rule(domain: github, targetBrowserIdentifier: edgeID)
+        let appRule = Rule(sourceBundleIdentifier: slackID, targetBrowserIdentifier: safariID, isEnabled: false)
+        let rules = [siteRule, appRule]
+
+        // A site rule gets an app.
+        let (first, firstEditor) = await makeEditor(.edit(siteRule.id), config: AppConfiguration(routingRules: rules))
+        #expect(first.isAnyApp)
+        #expect(first.site == github)
+        first.selectedSource = installedApps[0].id
+        #expect(first.save())
+        #expect(firstEditor.configuration.routingRules.map(\.id) == [siteRule.id, appRule.id])
+        #expect(firstEditor.configuration.routingRules[0].sourceBundleIdentifier == slackID)
+        #expect(firstEditor.configuration.routingRules[0].domain == github)
+
+        // An app rule becomes a rule for a site from any app; its position and enabled state stay.
+        let (second, secondEditor) = await makeEditor(.edit(appRule.id), config: AppConfiguration(routingRules: rules))
+        #expect(!second.isAnyApp)
+        #expect(second.isAnyWebsite)
+        second.isAnyApp = true
+        second.isAnyWebsite = false
+        second.site = "example.com"
+        #expect(second.save())
+        let changed = secondEditor.configuration.routingRules[1]
+        #expect(changed.id == appRule.id)
+        #expect(changed.sourceBundleIdentifier == nil)
+        #expect(changed.domain == "example.com")
+        #expect(changed.isEnabled == false)
+
+        // A rule for an app and a site drops its site.
+        let both = Rule(sourceBundleIdentifier: slackID, domain: github, targetBrowserIdentifier: edgeID)
+        let (third, thirdEditor) = await makeEditor(.edit(both.id), config: AppConfiguration(routingRules: [both]))
+        third.isAnyWebsite = true
+        #expect(third.save())
+        #expect(thirdEditor.configuration.routingRules[0].sourceBundleIdentifier == slackID)
+        #expect(thirdEditor.configuration.routingRules[0].domain == nil)
+    }
+
+    @Test func readOnlyRefusesChanges() async {
+        let (model, editor) = await makeEditor()
+        model.isAnyApp = true
+        model.isAnyWebsite = false
+        model.site = github
+        model.target = edgeID
+        #expect(model.canSave)
+        editor.externalChange(editor.configuration, writable: false)
+        #expect(!model.canSave)
+        #expect(!model.save())
+        #expect(model.validationMessage == "Can't save: the configuration file is read-only until it is fixed")
+        #expect(editor.updateCount == 0)
     }
 }

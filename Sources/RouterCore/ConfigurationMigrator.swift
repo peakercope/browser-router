@@ -15,13 +15,22 @@ public struct ConfigurationMigrator: Sendable {
     public static let baselineVersion = 1
     /// Production steps, keyed by the version they upgrade *from*.
     public static let production = ConfigurationMigrator(
-        currentVersion: AppConfiguration.currentSchemaVersion, steps: [1: addDomainRules])
+        currentVersion: AppConfiguration.currentSchemaVersion, steps: [1: moveRulesToRoutingRules])
 
-    /// 1 → 2 (1.1.0): adds `"domainRules": []` if the key is missing and keeps everything else,
-    /// unknown keys included.
-    static let addDomainRules: Step = { object in
+    struct InvalidValue: Error, CustomStringConvertible {
+        let description: String
+    }
+
+    /// 1 → 2 (1.1.0): `routingRules` becomes the objects of `rules`, in order and unchanged (ids and
+    /// unknown keys included), or `[]` when `rules` is missing or `null`. `rules` is removed and every
+    /// other key is kept, unknown keys included. A `rules` value that isn't a list is refused.
+    static let moveRulesToRoutingRules: Step = { object in
         var result = object
-        if result["domainRules"] == nil { result["domainRules"] = [Any]() }
+        switch result.removeValue(forKey: "rules") {
+        case nil, is NSNull: result["routingRules"] = [Any]()
+        case let rules as [Any]: result["routingRules"] = rules
+        default: throw InvalidValue(description: "rules is not a list")
+        }
         return result
     }
 

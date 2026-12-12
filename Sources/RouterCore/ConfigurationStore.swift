@@ -17,8 +17,9 @@ extension ConfigurationUpdateError: Equatable where MutationError: Equatable {}
 /// Loads and atomically saves `config.json`. Foundation only.
 ///
 /// Data-safety rules: a file that can't be parsed is never overwritten; a file from a newer
-/// version is read-only. A file without `schemaVersion` is decoded leniently as the current
-/// version. A file at or below the baseline (v1) is a baseline file. A file below the current
+/// version is read-only. A file without `schemaVersion` is a baseline file if it has a `rules`
+/// key, and is decoded leniently as the current version otherwise. A file at or below the
+/// baseline (v1) is a baseline file. A file below the current
 /// version is upgraded by the migrator, after its original bytes are backed up as
 /// `config.v<N>.backup.json` (a file below the baseline is backed up as a baseline file).
 /// Not thread-safe: the app uses it from the main actor only.
@@ -225,20 +226,22 @@ public final class ConfigurationStore {
         }
     }
 
-    /// `nil` when `schemaVersion` is present but not an integer; a missing key counts as current.
+    /// `nil` when `schemaVersion` is present but not an integer. A missing key counts as the baseline
+    /// (v1) when the file has a `rules` key, the list of 1.0.0, and as current otherwise.
     private func schemaVersion(of object: [String: Any]) -> Int? {
-        guard let value = object["schemaVersion"] else { return migrator.currentVersion }
+        guard let value = object["schemaVersion"] else {
+            return object["rules"] != nil ? ConfigurationMigrator.baselineVersion : migrator.currentVersion
+        }
         guard let number = value as? NSNumber, CFGetTypeID(number) == CFNumberGetTypeID(),
               let version = Int(exactly: number.doubleValue) else { return nil }
         return version
     }
 
-    /// Raw rules and domain rules without an `id` got a fresh UUID when decoded. Writing that UUID
-    /// into the raw object at the same position lets the merger match it, so its extra keys survive.
+    /// Raw rules without an `id` got a fresh UUID when decoded. Writing that UUID into the raw
+    /// object at the same position lets the merger match it, so its extra keys survive.
     static func withRuleIdentifiers(_ object: [String: Any], from decoded: AppConfiguration) -> [String: Any] {
         var result = object
-        result["rules"] = withIdentifiers(object["rules"], decoded.rules.map(\.id))
-        result["domainRules"] = withIdentifiers(object["domainRules"], decoded.domainRules.map(\.id))
+        result["routingRules"] = withIdentifiers(object["routingRules"], decoded.routingRules.map(\.id))
         return result
     }
 
