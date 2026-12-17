@@ -5,7 +5,10 @@
 #   P3 memory             phys_footprint < 50 MB at idle and after a 200-link soak; growth ≤ 5 MB
 #   P4 cold launch        sender start → router's "launch requested", max < 1 s over 5 cold runs
 #
-# Links go from the Sender fixture to Recorder A (a rule), so no real browser opens. The user's
+# Links go from the Sender fixture to Recorder A (a rule), so no real browser opens. The config also
+# has a few rules of each kind (→ Recorder B): site rules and rules for the Sender and a site, none of
+# which cover perf.example, so every decision checks them first, and app rules for other apps. A wrong
+# match would send links to B. The user's
 # config.json is backed up first and restored on exit, like scripts/e2e-matrix.sh. Prints a
 # pass/fail table (also written to build/perf/summary.md) and exits 1 if any budget is missed.
 #
@@ -49,9 +52,11 @@ print "==> Building and installing (scripts/install.sh)"
 STREAM_PID=""
 quit_router() {
   osascript -e "tell application id \"$ROUTER_ID\" to quit" >/dev/null 2>&1
-  for _ in {1..20}; do pgrep -x BrowserRouter >/dev/null || return 0; sleep 0.25; done
-  pkill -x BrowserRouter 2>/dev/null
-  sleep 0.5
+  for _ in {1..20}; do pgrep -x BrowserRouter >/dev/null || break; sleep 0.25; done
+  if pgrep -x BrowserRouter >/dev/null; then pkill -x BrowserRouter 2>/dev/null; sleep 0.5; fi
+  # The process can be gone before LaunchServices records the exit (about 30 ms). A link sent in that
+  # window goes to the dead process and its launch fails, so wait until LaunchServices drops the app.
+  for _ in {1..100}; do [[ -z $(lsappinfo find bundleid=$ROUTER_ID) ]] && return 0; sleep 0.05; done
 }
 
 cleanup() {
@@ -75,8 +80,18 @@ mkdir -p "$CONFIG_DIR" && chmod 700 "$CONFIG_DIR"
 if [[ -e $CONFIG ]]; then cp -p "$CONFIG" "$BACKUP"; else : > "$NO_ORIGINAL"; fi
 "$LSREGISTER" -f -R "${FIXTURE_APPS[@]}"
 quit_router
+PERF_RULES="{\"sourceBundleIdentifier\":\"$SENDER_ID\",\"targetBrowserIdentifier\":\"$A\",\"isEnabled\":true}"
+for d in meet.google.com google.com example.com docs.example.org localhost; do
+  PERF_RULES+=",{\"domain\":\"$d\",\"targetBrowserIdentifier\":\"$B\",\"isEnabled\":true}"
+done
+for d in mail.google.com github.com docs.example.net; do
+  PERF_RULES+=",{\"sourceBundleIdentifier\":\"$SENDER_ID\",\"domain\":\"$d\",\"targetBrowserIdentifier\":\"$B\",\"isEnabled\":true}"
+done
+for app in com.example.perf.app1 com.example.perf.app2; do
+  PERF_RULES+=",{\"sourceBundleIdentifier\":\"$app\",\"targetBrowserIdentifier\":\"$B\",\"isEnabled\":true}"
+done
 # Notifications off: no permission prompt during automated runs.
-print -r -- "{\"schemaVersion\":1,\"routingEnabled\":true,\"fallbackBrowserIdentifier\":\"$B\",\"matchAncestorApplications\":false,\"showNotificationsOnRoutingErrors\":false,\"rules\":[{\"sourceBundleIdentifier\":\"$SENDER_ID\",\"targetBrowserIdentifier\":\"$A\",\"isEnabled\":true}]}" > "$CONFIG"
+print -r -- "{\"schemaVersion\":2,\"routingEnabled\":true,\"fallbackBrowserIdentifier\":\"$B\",\"matchAncestorApplications\":false,\"showNotificationsOnRoutingErrors\":false,\"routingRules\":[$PERF_RULES]}" > "$CONFIG"
 
 typeset -a ROWS
 typeset -i FAILED=0

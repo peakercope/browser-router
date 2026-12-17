@@ -4,6 +4,7 @@ import Testing
 
 private let home = "/Users/tester"
 private let hostMarker = "HOSTMARKER-7f3a.example"
+private let domainMarker = "DOMAINMARKER-2b9d.example"
 
 private let slack = SourceApplication(
     bundleIdentifier: "com.tinyspeck.slackmacgap", name: "Slack", bundlePath: "/Applications/Slack.app", matchedPID: 321)
@@ -25,14 +26,13 @@ private func capture() -> CapturedDetection {
         trace: [ResolutionStep(pid: 321, executablePath: "\(home)/Applications/Slack.app/Contents/MacOS/Slack",
                                runningApplicationBundleID: "com.tinyspeck.slackmacgap", note: "application bundle")],
         resolution: .identified(slack, method: .senderIsApplication, confidence: .high),
-        matchedRuleSource: "com.tinyspeck.slackmacgap", reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
+        matchedRule: .app(position: 1, sourceBundleIdentifier: "com.tinyspeck.slackmacgap"), reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
 }
 
 private func inputs(
-    rules: [RoutingRule] = [
-        RoutingRule(sourceBundleIdentifier: "com.tinyspeck.slackmacgap", targetBrowserIdentifier: "com.microsoft.edgemac"),
-        RoutingRule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: "com.example.gone",
-                    isEnabled: false),
+    rules: [Rule] = [
+        Rule(sourceBundleIdentifier: "com.tinyspeck.slackmacgap", targetBrowserIdentifier: "com.microsoft.edgemac"),
+        Rule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: "com.example.gone", isEnabled: false),
     ],
     capture: CapturedDetection? = capture(),
     events: [RoutingEvent] = [event()]
@@ -47,7 +47,7 @@ private func inputs(
         storeStatus: "loaded",
         configuration: AppConfiguration(
             routingEnabled: true, fallbackBrowserIdentifier: "com.apple.Safari", matchAncestorApplications: false,
-            showNotificationsOnRoutingErrors: true, rules: rules),
+            showNotificationsOnRoutingErrors: true, routingRules: rules),
         notificationPermission: "allowed",
         installedIdentifiers: ["com.apple.Safari", "com.microsoft.edgemac"],
         browsers: [.init(name: "Safari", bundleIdentifier: "com.apple.Safari"),
@@ -86,8 +86,8 @@ struct DiagnosticReportTests {
     @Test func containsFallbackAndRulesWithInstallState() {
         let report = DiagnosticReport.make(inputs())
         #expect(report.contains("Fallback: com.apple.Safari (installed)"))
-        #expect(report.contains("com.tinyspeck.slackmacgap → com.microsoft.edgemac, enabled, target installed"))
-        #expect(report.contains("com.microsoft.VSCode → com.example.gone, disabled, target NOT installed"))
+        #expect(report.contains("1. com.tinyspeck.slackmacgap · any website → com.microsoft.edgemac, enabled, installed"))
+        #expect(report.contains("2. com.microsoft.VSCode · any website → com.example.gone, disabled, not installed"))
     }
 
     @Test func containsBrowsers() {
@@ -100,7 +100,7 @@ struct DiagnosticReportTests {
         let report = DiagnosticReport.make(inputs())
         #expect(report.contains("Sender PID: 321 (audit token: yes)"))
         #expect(report.contains("Resolution: identified — Slack (com.tinyspeck.slackmacgap), method senderIsApplication, confidence high"))
-        #expect(report.contains("Matched rule: com.tinyspeck.slackmacgap"))
+        #expect(report.contains("Matched rule: rule 1\n"))
         #expect(report.contains("Browser: com.microsoft.edgemac"))
         #expect(report.contains("pid 321  ~/Applications/Slack.app/Contents/MacOS/Slack  com.tinyspeck.slackmacgap  application bundle"))
         #expect(report.contains("Hosts: 1"))
@@ -139,7 +139,7 @@ struct DiagnosticReportTests {
         let unknown = CapturedDetection(
             date: Date(timeIntervalSince1970: 0), inputKind: .link, urlCount: 1, hosts: [hostMarker], senderPID: 5,
             hasAuditToken: false, trace: [], resolution: .unknown(reason: "No app bundle at \(home)/bin/tool"),
-            matchedRuleSource: nil, reason: "unknown source: No app bundle at \(home)/bin/tool",
+            matchedRule: nil, reason: "unknown source: No app bundle at \(home)/bin/tool",
             intendedBrowserIdentifier: "com.apple.Safari")
         let report = DiagnosticReport.make(inputs(capture: unknown))
         #expect(report.contains("~/bin/tool"))
@@ -156,5 +156,63 @@ struct DiagnosticReportTests {
 
     @Test func isDeterministicForFixedInputs() {
         #expect(DiagnosticReport.make(inputs()) == DiagnosticReport.make(inputs()))
+    }
+
+    // MARK: One list of rules (never their sites)
+
+    /// Rules of every kind, each with a site that must never appear in the report.
+    private static let rulesWithSites = [
+        Rule(sourceBundleIdentifier: "com.tinyspeck.slackmacgap", domain: domainMarker,
+             targetBrowserIdentifier: "com.microsoft.edgemac"),
+        Rule(domain: "Meet.\(domainMarker)", targetBrowserIdentifier: "com.example.gone", isEnabled: false),
+        Rule(sourceBundleIdentifier: "com.microsoft.VSCode", targetBrowserIdentifier: "com.apple.Safari"),
+        Rule(domain: "not a site \(domainMarker)", targetBrowserIdentifier: "com.apple.Safari"),
+        Rule(domain: "bücher.example", targetBrowserIdentifier: "com.apple.Safari"),
+    ]
+
+    /// The capture line names the rule by position; hosts and the site stay out of the capture.
+    private static func siteCapture(_ rule: MatchedRule, reason: String) -> CapturedDetection {
+        CapturedDetection(
+            date: Date(timeIntervalSince1970: 0), inputKind: .link, urlCount: 1, hosts: ["app.\(hostMarker)"],
+            senderPID: 5, hasAuditToken: false, trace: [], resolution: .unknown(reason: "Sender exited"),
+            matchedRule: rule, reason: reason, intendedBrowserIdentifier: "com.microsoft.edgemac")
+    }
+
+    @Test func rulesOfEveryKindAreListedInFileOrderWithoutTheirSites() {
+        let report = DiagnosticReport.make(inputs(rules: Self.rulesWithSites))
+        #expect(report.contains("""
+            Rules (5)
+              1. com.tinyspeck.slackmacgap · (domain hidden) → com.microsoft.edgemac, enabled, installed
+              2. any app · (domain hidden) → com.example.gone, disabled, not installed
+              3. com.microsoft.VSCode · any website → com.apple.Safari, enabled, installed
+              4. any app · (domain hidden) → com.apple.Safari, enabled, installed
+              5. any app · (domain hidden) → com.apple.Safari, enabled, installed
+
+            Browsers (2)
+            """))
+        #expect(!report.contains("Domain rules"))
+    }
+
+    @Test(arguments: [
+        (MatchedRule.app(position: 3, sourceBundleIdentifier: "com.microsoft.VSCode"), "rule", 3),
+        (MatchedRule.domain(position: 2, domain: "Meet.\(domainMarker)"), "domain rule", 2),
+        (MatchedRule.appAndDomain(position: 1, sourceBundleIdentifier: "com.tinyspeck.slackmacgap", domain: domainMarker),
+         "app and domain rule", 1),
+    ])
+    func theCaptureNamesTheMatchedRuleByPositionOnly(rule: MatchedRule, reason: String, position: Int) {
+        let report = DiagnosticReport.make(inputs(rules: Self.rulesWithSites, capture: Self.siteCapture(rule, reason: reason)))
+        #expect(report.contains("  Matched rule: rule \(position)\n  Reason: \(reason)\n"))
+    }
+
+    @Test(arguments: [
+        MatchedRule.domain(position: 2, domain: "Meet.\(domainMarker)"),
+        MatchedRule.appAndDomain(position: 1, sourceBundleIdentifier: "com.tinyspeck.slackmacgap", domain: domainMarker),
+    ])
+    func noSiteOrHostTextAppearsInTheRulesOrTheCapture(rule: MatchedRule) {
+        let report = DiagnosticReport.make(inputs(
+            rules: Self.rulesWithSites, capture: Self.siteCapture(rule, reason: "domain rule"), events: []))
+        for text in [domainMarker, hostMarker, "bücher", "xn--bcher-kva", "not a site"] {
+            #expect(!report.lowercased().contains(text.lowercased()), "found \(text)")
+        }
     }
 }

@@ -7,17 +7,24 @@ public enum SettingsTab: Hashable, Sendable {
     case general, rules, diagnostics
 }
 
-/// One row of the Rules table.
+/// One row of the Rules table: a rule, or the fallback row at the end.
 public struct RuleRow: Identifiable, Equatable, Sendable {
-    public let id: RoutingRule.ID
-    public let sourceName: String
-    public let sourceBundleIdentifier: String
+    public let id: Rule.ID
+    /// From: the app's name, or `nil` for Any app.
+    public let sourceName: String?
+    /// `nil` for Any app.
+    public let sourceBundleIdentifier: String?
     public let sourceApplicationURL: URL?
+    /// Links to: the site as stored in the configuration file, or `nil` for Any website.
+    public let site: String?
     public let targetBundleIdentifier: String
     public let targetOptions: [BrowserChoice]
     public let isEnabled: Bool
     public let isSourceInstalled: Bool
     public let isTargetInstalled: Bool
+    /// The fallback row: Any app · Any website, the same setting as General's fallback browser.
+    /// It can't be selected, turned off, edited in the sheet or deleted.
+    public let isFallback: Bool
     /// ⚠ help text: configuration warnings and installation checks; `nil` when all is well.
     public let warning: String?
 }
@@ -27,13 +34,22 @@ public struct RuleRow: Identifiable, Equatable, Sendable {
 @MainActor
 public final class SettingsModel: ObservableObject {
     @Published public var selectedTab: SettingsTab = .general
-    /// The Rules table selection (kept here because `@State` is unavailable).
-    @Published public var selectedRuleIDs: Set<RoutingRule.ID> = []
+    /// The id of the fallback row; never a rule's id.
+    public static let fallbackRowID = UUID(uuidString: "00000000-0000-0000-0000-000000000000")!
+
+    /// The Rules table selection (kept here because `@State` is unavailable). Never the fallback row.
+    @Published public var selectedRuleIDs: Set<Rule.ID> = [] {
+        // Only when needed: setting a `@Published` property in its own `didSet` calls it again.
+        didSet { if selectedRuleIDs.contains(Self.fallbackRowID) { selectedRuleIDs.remove(Self.fallbackRowID) } }
+    }
     /// The Add/Edit sheet, when shown.
     @Published public var ruleEditor: RuleEditorModel?
 
     @Published public private(set) var configuration: AppConfiguration
+    /// The rules in check order (`RuleOrder`), without the fallback row.
     @Published public private(set) var rows: [RuleRow] = []
+    /// The last row of the table.
+    @Published public private(set) var fallbackRow: RuleRow
     @Published public private(set) var fallbackOptions: [BrowserChoice] = []
     @Published public private(set) var isEditable: Bool
     @Published public private(set) var banner: String?
@@ -76,6 +92,7 @@ public final class SettingsModel: ObservableObject {
         self.routerBundleIdentifier = routerBundleIdentifier
         configuration = editor.configuration
         isEditable = editor.isConfigurationWritable
+        fallbackRow = Self.placeholderFallbackRow
         isRouterDefault = defaultBrowser.isRouterDefault
         currentDefaultName = defaultBrowser.currentDefaultName
         self.loginItem = loginItem.status()
@@ -195,29 +212,35 @@ public final class SettingsModel: ObservableObject {
 
     // MARK: - Rules intents
 
-    public func setRuleEnabled(_ id: RoutingRule.ID, _ enabled: Bool) {
-        perform { config throws(RuleEditError) in try config.setRuleEnabled(id, enabled) }
+    /// The fallback row can't be turned off: no change.
+    public func setRuleEnabled(_ id: Rule.ID, _ enabled: Bool) {
+        guard id != Self.fallbackRowID else { return }
+        perform { config throws(RuleEditError) in try config.setRoutingRuleEnabled(id, enabled) }
     }
 
-    /// Inline target picker. Source and enabled state are kept.
-    public func setRuleTarget(_ id: RoutingRule.ID, _ target: String) {
+    /// Inline target picker. App, site and enabled state are kept. The fallback row sets the
+    /// fallback browser, as General does.
+    public func setRuleTarget(_ id: Rule.ID, _ target: String) {
+        guard id != Self.fallbackRowID else { return setFallback(target) }
         let router = routerBundleIdentifier
         perform { config throws(RuleEditError) in
-            guard let rule = config.rules.first(where: { $0.id == id }) else { throw .ruleNotFound(id) }
-            try config.updateRule(id, with: RuleDraft(
-                sourceBundleIdentifier: rule.sourceBundleIdentifier, targetBrowserIdentifier: target,
-                isEnabled: rule.isEnabled), routerBundleIdentifier: router)
+            guard let rule = config.routingRules.first(where: { $0.id == id }) else { throw .ruleNotFound(id) }
+            try config.updateRoutingRule(id, with: RoutingRuleDraft(
+                sourceBundleIdentifier: rule.sourceBundleIdentifier, domain: rule.domain,
+                targetBrowserIdentifier: target, isEnabled: rule.isEnabled), routerBundleIdentifier: router)
         }
     }
 
     /// Other… in a rule's target picker.
-    public func setRuleTarget(_ id: RoutingRule.ID, applicationAt url: URL) {
+    public func setRuleTarget(_ id: Rule.ID, applicationAt url: URL) {
         guard let target = bundleIdentifier(ofApplicationAt: url) else { return }
         setRuleTarget(id, target)
     }
 
-    public func deleteRules(_ ids: Set<RoutingRule.ID>) {
-        guard perform({ config in config.removeRules(ids) }) else { return }
+    /// The fallback row is never deleted.
+    public func deleteRules(_ ids: Set<Rule.ID>) {
+        let ids = ids.subtracting([Self.fallbackRowID])
+        guard !ids.isEmpty, perform({ config in config.removeRoutingRules(ids) }) else { return }
         selectedRuleIDs.subtract(ids)
     }
 
@@ -232,11 +255,15 @@ public final class SettingsModel: ObservableObject {
         presentRuleEditor(.add)
     }
 
-    public func editRule(_ id: RoutingRule.ID) {
+    /// The fallback row isn't edited in the sheet.
+    public func editRule(_ id: Rule.ID) {
+        guard id != Self.fallbackRowID else { return }
         presentRuleEditor(.edit(id))
     }
 
+    /// Closes the sheet. After Add or Save, the rule is selected.
     public func dismissRuleEditor() {
+        if let saved = ruleEditor?.savedRuleID { selectedRuleIDs = [saved] }
         ruleEditor = nil
     }
 
@@ -248,9 +275,25 @@ public final class SettingsModel: ObservableObject {
     }
 
     /// Clicking a rule in the menu's Rules submenu: Rules tab with that rule selected.
-    public func showRule(_ id: RoutingRule.ID) {
+    public func showRule(_ id: Rule.ID) {
         selectedTab = .rules
         selectedRuleIDs = [id]
+    }
+
+    /// A Recent entry's New/Edit Rule item: Rules tab with that sheet, prefilled and not saved.
+    /// Read-only: only the tab, as for "No rules — Add Rule…".
+    public func openRecentShortcut(_ action: RecentRuleShortcut.Action) {
+        selectedTab = .rules
+        ruleEditor = nil
+        guard isEditable else { return }
+        switch action {
+        case let .newAppRule(source): presentRuleEditor(.add, prefilledSource: source)
+        case let .editAppRule(id): presentRuleEditor(.edit(id))
+        case let .newDomainRule(domain): presentRuleEditor(.add, prefilledSite: domain)
+        case let .editDomainRule(id): presentRuleEditor(.edit(id))
+        case let .newAppAndDomainRule(source, domain): presentRuleEditor(.add, prefilledSource: source, prefilledSite: domain)
+        case let .editAppAndDomainRule(id): presentRuleEditor(.edit(id))
+        }
     }
 
     /// "No rules — Add Rule…": Rules tab with the Add sheet, unless the file is read-only.
@@ -261,10 +304,11 @@ public final class SettingsModel: ObservableObject {
 
     // MARK: - Private
 
-    private func presentRuleEditor(_ mode: RuleEditorModel.Mode) {
+    private func presentRuleEditor(_ mode: RuleEditorModel.Mode, prefilledSource: String = "", prefilledSite: String = "") {
         ruleEditor = RuleEditorModel(
             mode: mode, editor: editor, registry: registry, applications: applications,
-            routerBundleIdentifier: routerBundleIdentifier)
+            routerBundleIdentifier: routerBundleIdentifier, prefilledSourceBundleIdentifier: prefilledSource,
+            prefilledSite: prefilledSite)
     }
 
     /// Runs a mutation through the editor. Read-only: no-op with a message.
@@ -307,36 +351,61 @@ public final class SettingsModel: ObservableObject {
         banner = isEditable ? nil : (editor.storeMessage ?? "The configuration file can't be edited")
         fallbackOptions = options(current: configuration.fallbackBrowserIdentifier)
         let warnings = configuration.validationWarnings(routerBundleIdentifier: routerBundleIdentifier)
-        rows = configuration.rules.enumerated().map { index, rule in makeRow(rule, index: index, warnings: warnings) }
+        let ruleIDs = configuration.routingRules.map(\.id)
+        /// The messages of the warnings about the rule with this id (positions are in `routingRules`).
+        func messages(forRule id: UUID) -> [String] {
+            warnings.filter { $0.ruleIndices.contains { ruleIDs[$0] == id } }.map(\.message)
+        }
+        let ordered = RuleOrder.sorted(configuration.routingRules) { registry.displayName(forBundleIdentifier: $0) }
+        rows = ordered.map { makeRow($0, warnings: messages(forRule: $0.id)) }
         selectedRuleIDs.formIntersection(rows.map(\.id))
+        let fallbackWarnings = warnings.filter { warning in
+            switch warning {
+            case .fallbackIsRouter, .emptyFallback: true
+            default: false
+            }
+        }
+        fallbackRow = makeFallbackRow(warnings: fallbackWarnings.map(\.message))
     }
 
-    private func makeRow(_ rule: RoutingRule, index: Int, warnings: [ConfigurationWarning]) -> RuleRow {
+    private func makeRow(_ rule: Rule, warnings: [String]) -> RuleRow {
         let source = rule.sourceBundleIdentifier
         let isTargetInstalled = registry.isInstalled(bundleIdentifier: rule.targetBrowserIdentifier)
-        var messages = warnings.filter { warning in
-            switch warning {
-            case let .duplicateRules(id): rule.isEnabled && same(id, source)
-            case let .ruleTargetsRouter(id): same(id, source)
-            case let .emptySource(i), let .emptyTarget(i): i == index
-            case .fallbackIsRouter, .emptyFallback: false
-            }
-        }.map(\.message)
+        var messages = warnings
         if !isTargetInstalled, !rule.targetBrowserIdentifier.isEmpty, !same(rule.targetBrowserIdentifier, routerBundleIdentifier) {
             messages.append("\(rule.targetBrowserIdentifier) is not installed; links use the fallback browser")
         }
         return RuleRow(
             id: rule.id,
-            sourceName: source.isEmpty ? "(no source)" : (registry.displayName(forBundleIdentifier: source) ?? source),
+            sourceName: source.map { $0.isEmpty ? "(no source)" : (registry.displayName(forBundleIdentifier: $0) ?? $0) },
             sourceBundleIdentifier: source,
-            sourceApplicationURL: source.isEmpty ? nil : registry.catalog.preferredApplicationURL(forBundleIdentifier: source),
+            sourceApplicationURL: source.flatMap {
+                $0.isEmpty ? nil : registry.catalog.preferredApplicationURL(forBundleIdentifier: $0)
+            },
+            site: rule.domain,
             targetBundleIdentifier: rule.targetBrowserIdentifier,
             targetOptions: options(current: rule.targetBrowserIdentifier),
             isEnabled: rule.isEnabled,
-            isSourceInstalled: registry.isInstalled(bundleIdentifier: source),
+            isSourceInstalled: source.map { registry.isInstalled(bundleIdentifier: $0) } ?? true,
             isTargetInstalled: isTargetInstalled,
+            isFallback: false,
             warning: messages.isEmpty ? nil : messages.joined(separator: "\n"))
     }
+
+    private func makeFallbackRow(warnings: [String]) -> RuleRow {
+        let target = configuration.fallbackBrowserIdentifier
+        return RuleRow(
+            id: Self.fallbackRowID, sourceName: nil, sourceBundleIdentifier: nil, sourceApplicationURL: nil, site: nil,
+            targetBundleIdentifier: target, targetOptions: fallbackOptions, isEnabled: true, isSourceInstalled: true,
+            isTargetInstalled: registry.isInstalled(bundleIdentifier: target), isFallback: true,
+            warning: warnings.isEmpty ? nil : warnings.joined(separator: "\n"))
+    }
+
+    /// Replaced by `applyEditorState` before `init` returns.
+    private static let placeholderFallbackRow = RuleRow(
+        id: fallbackRowID, sourceName: nil, sourceBundleIdentifier: nil, sourceApplicationURL: nil, site: nil,
+        targetBundleIdentifier: "", targetOptions: [], isEnabled: true, isSourceInstalled: true, isTargetInstalled: false,
+        isFallback: true, warning: nil)
 
     private func options(current: String) -> [BrowserChoice] {
         BrowserChoices.options(

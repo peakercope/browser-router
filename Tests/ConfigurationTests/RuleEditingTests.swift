@@ -8,179 +8,7 @@ private let edge = "com.microsoft.edgemac"
 
 @Suite("RuleEditing")
 struct RuleEditingTests {
-    // MARK: addRule
-
-    @Test func addAppendsEnabledRuleAndReturnsItsID() throws {
-        var config = AppConfiguration(rules: [RoutingRule(sourceBundleIdentifier: "a.b", targetBrowserIdentifier: edge)])
-        let id = try config.addRule(RuleDraft(sourceBundleIdentifier: slack, targetBrowserIdentifier: edge),
-                                    routerBundleIdentifier: router)
-
-        #expect(config.rules.count == 2)
-        #expect(config.rules[1].id == id)
-        #expect(config.rules[1].sourceBundleIdentifier == slack)
-        #expect(config.rules[1].targetBrowserIdentifier == edge)
-        #expect(config.rules[1].isEnabled)
-    }
-
-    @Test func addTrimsIdentifiersButKeepsTheirCase() throws {
-        var config = AppConfiguration()
-        try config.addRule(RuleDraft(sourceBundleIdentifier: "  com.Example.App \n", targetBrowserIdentifier: " \(edge) "),
-                           routerBundleIdentifier: router)
-        #expect(config.rules[0].sourceBundleIdentifier == "com.Example.App")
-        #expect(config.rules[0].targetBrowserIdentifier == edge)
-    }
-
-    @Test func addKeepsDraftEnabledState() throws {
-        var config = AppConfiguration()
-        try config.addRule(RuleDraft(sourceBundleIdentifier: slack, targetBrowserIdentifier: edge, isEnabled: false),
-                           routerBundleIdentifier: router)
-        #expect(config.rules[0].isEnabled == false)
-    }
-
-    @Test func emptySourceIsRejected() {
-        var config = AppConfiguration()
-        #expect(throws: RuleEditError.emptySource) {
-            try config.addRule(RuleDraft(sourceBundleIdentifier: "   ", targetBrowserIdentifier: edge),
-                               routerBundleIdentifier: router)
-        }
-        #expect(config.rules.isEmpty)
-    }
-
-    @Test func emptyTargetIsRejected() {
-        var config = AppConfiguration()
-        #expect(throws: RuleEditError.emptyTarget) {
-            try config.addRule(RuleDraft(sourceBundleIdentifier: slack, targetBrowserIdentifier: ""),
-                               routerBundleIdentifier: router)
-        }
-    }
-
-    @Test(arguments: ["no-dot", "has space.app", "com.example/app", "com.ex@mple"])
-    func invalidSourceBundleIdentifierIsRejected(_ value: String) {
-        var config = AppConfiguration()
-        #expect(throws: RuleEditError.invalidBundleIdentifier(value)) {
-            try config.addRule(RuleDraft(sourceBundleIdentifier: value, targetBrowserIdentifier: edge),
-                               routerBundleIdentifier: router)
-        }
-    }
-
-    @Test func invalidTargetBundleIdentifierIsRejected() {
-        var config = AppConfiguration()
-        #expect(throws: RuleEditError.invalidBundleIdentifier("edge")) {
-            try config.addRule(RuleDraft(sourceBundleIdentifier: slack, targetBrowserIdentifier: "edge"),
-                               routerBundleIdentifier: router)
-        }
-    }
-
-    @Test func validIdentifiersWithDigitsAndHyphensAreAccepted() throws {
-        var config = AppConfiguration()
-        try config.addRule(RuleDraft(sourceBundleIdentifier: "com.my-app2.X", targetBrowserIdentifier: edge),
-                           routerBundleIdentifier: router)
-        #expect(config.rules.count == 1)
-    }
-
-    @Test(arguments: [true, false])
-    func duplicateSourceIsRejectedCaseInsensitivelyWhetherEnabledOrNot(_ existingEnabled: Bool) {
-        let existing = RoutingRule(sourceBundleIdentifier: slack, targetBrowserIdentifier: edge, isEnabled: existingEnabled)
-        var config = AppConfiguration(rules: [existing])
-        #expect(throws: RuleEditError.duplicateSource(existing: existing.id)) {
-            try config.addRule(RuleDraft(sourceBundleIdentifier: slack.uppercased(), targetBrowserIdentifier: edge),
-                               routerBundleIdentifier: router)
-        }
-        #expect(config.rules.count == 1)
-    }
-
-    @Test func routerAsSourceIsRejected() {
-        var config = AppConfiguration()
-        #expect(throws: RuleEditError.sourceIsRouter) {
-            try config.addRule(RuleDraft(sourceBundleIdentifier: router.uppercased(), targetBrowserIdentifier: edge),
-                               routerBundleIdentifier: router)
-        }
-    }
-
-    @Test func routerAsTargetIsRejected() {
-        var config = AppConfiguration()
-        #expect(throws: RuleEditError.targetIsRouter) {
-            try config.addRule(RuleDraft(sourceBundleIdentifier: slack, targetBrowserIdentifier: router),
-                               routerBundleIdentifier: router)
-        }
-    }
-
-    // MARK: updateRule
-
-    @Test func updateKeepsIDAndPosition() throws {
-        let first = RoutingRule(sourceBundleIdentifier: "a.a", targetBrowserIdentifier: edge)
-        let second = RoutingRule(sourceBundleIdentifier: "b.b", targetBrowserIdentifier: edge)
-        var config = AppConfiguration(rules: [first, second])
-
-        try config.updateRule(first.id, with: RuleDraft(sourceBundleIdentifier: "c.c", targetBrowserIdentifier: "com.apple.Safari",
-                                                        isEnabled: false),
-                              routerBundleIdentifier: router)
-
-        #expect(config.rules.map(\.id) == [first.id, second.id])
-        #expect(config.rules[0].sourceBundleIdentifier == "c.c")
-        #expect(config.rules[0].targetBrowserIdentifier == "com.apple.Safari")
-        #expect(config.rules[0].isEnabled == false)
-    }
-
-    @Test func updateMayChangeCaseOfItsOwnSource() throws {
-        let rule = RoutingRule(sourceBundleIdentifier: "com.example.app", targetBrowserIdentifier: edge)
-        var config = AppConfiguration(rules: [rule])
-        try config.updateRule(rule.id, with: RuleDraft(sourceBundleIdentifier: "com.Example.App", targetBrowserIdentifier: edge),
-                              routerBundleIdentifier: router)
-        #expect(config.rules[0].sourceBundleIdentifier == "com.Example.App")
-    }
-
-    @Test func updateToAnotherRulesSourceIsRejected() {
-        let a = RoutingRule(sourceBundleIdentifier: "a.a", targetBrowserIdentifier: edge)
-        let b = RoutingRule(sourceBundleIdentifier: "b.b", targetBrowserIdentifier: edge)
-        var config = AppConfiguration(rules: [a, b])
-        #expect(throws: RuleEditError.duplicateSource(existing: a.id)) {
-            try config.updateRule(b.id, with: RuleDraft(sourceBundleIdentifier: "A.A", targetBrowserIdentifier: edge),
-                                  routerBundleIdentifier: router)
-        }
-    }
-
-    @Test func updateUnknownRuleThrows() {
-        var config = AppConfiguration()
-        let missing = UUID()
-        #expect(throws: RuleEditError.ruleNotFound(missing)) {
-            try config.updateRule(missing, with: RuleDraft(sourceBundleIdentifier: slack, targetBrowserIdentifier: edge),
-                                  routerBundleIdentifier: router)
-        }
-    }
-
-    @Test func updateValidatesDraft() {
-        let rule = RoutingRule(sourceBundleIdentifier: slack, targetBrowserIdentifier: edge)
-        var config = AppConfiguration(rules: [rule])
-        #expect(throws: RuleEditError.targetIsRouter) {
-            try config.updateRule(rule.id, with: RuleDraft(sourceBundleIdentifier: slack, targetBrowserIdentifier: router),
-                                  routerBundleIdentifier: router)
-        }
-        #expect(config.rules == [rule])
-    }
-
-    // MARK: removeRules / setRuleEnabled / setFallbackBrowser
-
-    @Test func removeDeletesMultipleRulesAndKeepsOrderOfTheRest() {
-        let rules = (0..<4).map { RoutingRule(sourceBundleIdentifier: "s.\($0)", targetBrowserIdentifier: edge) }
-        var config = AppConfiguration(rules: rules)
-        config.removeRules([rules[0].id, rules[2].id, UUID()])
-        #expect(config.rules.map(\.id) == [rules[1].id, rules[3].id])
-    }
-
-    @Test func setEnabledTogglesOnlyThatRule() throws {
-        let a = RoutingRule(sourceBundleIdentifier: "a.a", targetBrowserIdentifier: edge)
-        let b = RoutingRule(sourceBundleIdentifier: "b.b", targetBrowserIdentifier: edge)
-        var config = AppConfiguration(rules: [a, b])
-        try config.setRuleEnabled(b.id, false)
-        #expect(config.rules.map(\.isEnabled) == [true, false])
-    }
-
-    @Test func setEnabledOnUnknownRuleThrows() {
-        var config = AppConfiguration()
-        let missing = UUID()
-        #expect(throws: RuleEditError.ruleNotFound(missing)) { try config.setRuleEnabled(missing, true) }
-    }
+    // MARK: setFallbackBrowser
 
     @Test func setFallbackTrimsAndStores() throws {
         var config = AppConfiguration()
@@ -204,3 +32,211 @@ struct RuleEditingTests {
         }
     }
 }
+
+/// Editing `routingRules`: one rule with an app, a site or both.
+@Suite("RuleEditing — routingRules")
+struct RoutingRuleEditingTests {
+    let chrome = "com.google.Chrome"
+
+    let slackAndGitHub = Rule(sourceBundleIdentifier: slack, domain: "github.com", targetBrowserIdentifier: "com.google.Chrome")
+    let gitHub = Rule(domain: "github.com", targetBrowserIdentifier: edge)
+    let slackOnly = Rule(sourceBundleIdentifier: slack, targetBrowserIdentifier: "org.mozilla.firefox")
+    let vscodeAndBuecher = Rule(
+        sourceBundleIdentifier: "com.microsoft.VSCode", domain: "Bücher.de", targetBrowserIdentifier: edge, isEnabled: false)
+
+    var config: AppConfiguration {
+        AppConfiguration(routingRules: [slackAndGitHub, gitHub, slackOnly, vscodeAndBuecher])
+    }
+
+    func draft(_ app: String?, _ site: String?, _ target: String = "com.google.Chrome", enabled: Bool = true) -> RoutingRuleDraft {
+        RoutingRuleDraft(sourceBundleIdentifier: app, domain: site, targetBrowserIdentifier: target, isEnabled: enabled)
+    }
+
+    // MARK: Add
+
+    @Test func addAppendsTheRuleAndReturnsItsID() throws {
+        var config = config
+        let id = try config.addRoutingRule(draft(slack, "gist.github.com"), routerBundleIdentifier: router)
+
+        #expect(Array(config.routingRules.dropLast()) == self.config.routingRules)
+        #expect(config.routingRules.last == Rule(
+            id: id, sourceBundleIdentifier: slack, domain: "gist.github.com", targetBrowserIdentifier: chrome))
+    }
+
+    @Test func anyIsStoredAsNoCondition() throws {
+        var config = AppConfiguration()
+        try config.addRoutingRule(draft(nil, "a.com"), routerBundleIdentifier: router)
+        try config.addRoutingRule(draft(slack, nil), routerBundleIdentifier: router)
+
+        #expect(config.routingRules.map(\.sourceBundleIdentifier) == [nil, slack])
+        #expect(config.routingRules.map(\.domain) == ["a.com", nil])
+    }
+
+    /// A4: values are trimmed and stored as entered; comparisons use the canonical forms.
+    @Test func addTrimsValuesButKeepsThemAsEntered() throws {
+        var config = AppConfiguration()
+        try config.addRoutingRule(draft("  com.Example.App \n", " Bücher.DE. ", " \(edge) "), routerBundleIdentifier: router)
+
+        #expect(config.routingRules[0].sourceBundleIdentifier == "com.Example.App")
+        #expect(config.routingRules[0].domain == "Bücher.DE.")
+        #expect(config.routingRules[0].targetBrowserIdentifier == edge)
+    }
+
+    @Test func addKeepsTheDraftsEnabledState() throws {
+        var config = AppConfiguration()
+        try config.addRoutingRule(draft(slack, nil, enabled: false), routerBundleIdentifier: router)
+        #expect(config.routingRules[0].isEnabled == false)
+    }
+
+    // MARK: Errors
+
+    @Test(arguments: [
+        (nil, nil, chromeID, RuleEditError.noCondition),
+        ("  ", "a.com", chromeID, .emptySource),
+        ("no-dot", nil, chromeID, .invalidBundleIdentifier("no-dot")),
+        (" has space.app ", nil, chromeID, .invalidBundleIdentifier("has space.app")),
+        ("COM.PEAKERCOPE.BROWSERROUTER", nil, chromeID, .sourceIsRouter),
+        (slack, " \n", chromeID, .emptyDomain),
+        (nil, " https://google.com ", chromeID, .invalidDomain("https://google.com")),
+        (nil, "*.google.com", chromeID, .invalidDomain("*.google.com")),
+        (nil, "127.0.0.1", chromeID, .invalidDomain("127.0.0.1")),
+        (slack, "a.com", " ", .emptyTarget),
+        (slack, "a.com", "edge", .invalidBundleIdentifier("edge")),
+        (slack, "a.com", "com.peakercope.browserrouter", .targetIsRouter),
+    ] as [(String?, String?, String, RuleEditError)])
+    func invalidInputIsRejectedAndNothingChanges(app: String?, site: String?, target: String, error: RuleEditError) {
+        var config = config
+        #expect(throws: error) { try config.addRoutingRule(draft(app, site, target), routerBundleIdentifier: router) }
+        #expect(config == self.config)
+    }
+
+    /// Same app (or both Any) and same canonical site (or both Any), enabled or not.
+    @Test(arguments: [
+        ("COM.TINYSPECK.SLACKMACGAP", "GitHub.com.", 0),
+        (nil, " github.com", 1),
+        ("com.tinyspeck.SlackMacGap", nil, 2),
+        ("com.microsoft.vscode", "xn--bcher-kva.de", 3),  // a disabled rule counts
+    ] as [(String?, String?, Int)])
+    func aDuplicateNamesTheExistingRule(app: String?, site: String?, existingIndex: Int) {
+        var config = config
+        #expect(throws: RuleEditError.duplicateRule(existing: config.routingRules[existingIndex].id)) {
+            try config.addRoutingRule(draft(app, site), routerBundleIdentifier: router)
+        }
+        #expect(config == self.config)
+    }
+
+    /// Duplicates are checked before the browser, so the sheet can offer Edit Existing before one is chosen.
+    @Test(arguments: ["", " ", "edge", "com.peakercope.browserrouter"])
+    func aDuplicateIsReportedBeforeTheBrowserIsChecked(target: String) {
+        var config = config
+        #expect(throws: RuleEditError.duplicateRule(existing: slackAndGitHub.id)) {
+            try config.addRoutingRule(draft(slack, "github.com", target), routerBundleIdentifier: router)
+        }
+        #expect(config == self.config)
+    }
+
+    @Test(arguments: [
+        (slack, "gist.github.com"),  // a subdomain is a different site
+        ("com.apple.mail", "github.com"),
+        (nil, "gist.github.com"),
+        ("com.microsoft.VSCode", nil),
+        (nil, "bücher.de"),
+    ] as [(String?, String?)])
+    func rulesThatDifferInAppOrSiteAreNotDuplicates(app: String?, site: String?) throws {
+        var config = config
+        try config.addRoutingRule(draft(app, site), routerBundleIdentifier: router)
+        #expect(config.routingRules.count == 5)
+    }
+
+    /// An empty condition in the file isn't Any, so it never makes a duplicate of an Any condition.
+    @Test func anEmptyConditionInTheFileIsNotAny() throws {
+        var config = AppConfiguration(routingRules: [
+            Rule(sourceBundleIdentifier: slack, domain: "", targetBrowserIdentifier: edge),
+            Rule(sourceBundleIdentifier: "", domain: "a.com", targetBrowserIdentifier: edge),
+        ])
+        try config.addRoutingRule(draft(slack, nil), routerBundleIdentifier: router)
+        try config.addRoutingRule(draft(nil, "a.com"), routerBundleIdentifier: router)
+        #expect(config.routingRules.count == 4)
+    }
+
+    // MARK: Update
+
+    @Test func updateKeepsIDAndPositionAndChangesOnlyThatRule() throws {
+        var config = config
+        try config.updateRoutingRule(
+            gitHub.id, with: draft(nil, " gitlab.com ", " \(chrome) ", enabled: false), routerBundleIdentifier: router)
+
+        var expected = self.config.routingRules
+        expected[1] = Rule(id: gitHub.id, domain: "gitlab.com", targetBrowserIdentifier: chrome, isEnabled: false)
+        #expect(config.routingRules == expected)
+    }
+
+    @Test func updateCanChangeAConditionToAndFromAny() throws {
+        var config = config
+        try config.updateRoutingRule(slackOnly.id, with: draft(nil, "example.com"), routerBundleIdentifier: router)
+        #expect(config.routingRules[2].sourceBundleIdentifier == nil)
+        #expect(config.routingRules[2].domain == "example.com")
+
+        try config.updateRoutingRule(slackOnly.id, with: draft(slack, nil), routerBundleIdentifier: router)
+        #expect(config.routingRules[2].sourceBundleIdentifier == slack)
+        #expect(config.routingRules[2].domain == nil)
+        #expect(config.routingRules[2].id == slackOnly.id)
+    }
+
+    @Test func theRuleBeingEditedIsNotItsOwnDuplicate() throws {
+        var config = config
+        try config.updateRoutingRule(
+            slackAndGitHub.id, with: draft("COM.TINYSPECK.SLACKMACGAP", "GITHUB.COM", edge), routerBundleIdentifier: router)
+        #expect(config.routingRules[0].targetBrowserIdentifier == edge)
+        #expect(config.routingRules[0].domain == "GITHUB.COM")
+    }
+
+    @Test func updateToAnotherRulesConditionsIsADuplicate() {
+        var config = config
+        #expect(throws: RuleEditError.duplicateRule(existing: gitHub.id)) {
+            try config.updateRoutingRule(slackAndGitHub.id, with: draft(nil, "github.com"), routerBundleIdentifier: router)
+        }
+        #expect(config == self.config)
+    }
+
+    @Test func updateValidatesTheDraft() {
+        var config = config
+        #expect(throws: RuleEditError.noCondition) {
+            try config.updateRoutingRule(gitHub.id, with: draft(nil, nil), routerBundleIdentifier: router)
+        }
+        #expect(config == self.config)
+    }
+
+    @Test func updateOfAMissingRuleThrows() {
+        var config = config
+        let missing = UUID()
+        #expect(throws: RuleEditError.ruleNotFound(missing)) {
+            try config.updateRoutingRule(missing, with: draft(slack, "a.com"), routerBundleIdentifier: router)
+        }
+    }
+
+    // MARK: Remove and enable
+
+    @Test func removeDeletesTheGivenRulesAndKeepsTheOrderOfTheRest() {
+        var config = config
+        config.removeRoutingRules([slackAndGitHub.id, slackOnly.id, UUID()])
+        #expect(config.routingRules == [gitHub, vscodeAndBuecher])
+    }
+
+    @Test func setEnabledChangesOnlyThatRule() throws {
+        var config = config
+        try config.setRoutingRuleEnabled(vscodeAndBuecher.id, true)
+        try config.setRoutingRuleEnabled(gitHub.id, false)
+
+        #expect(config.routingRules.map(\.isEnabled) == [true, false, true, true])
+        #expect(config.routingRules.map(\.id) == self.config.routingRules.map(\.id))
+    }
+
+    @Test func setEnabledOnAMissingRuleThrows() {
+        var config = config
+        let missing = UUID()
+        #expect(throws: RuleEditError.ruleNotFound(missing)) { try config.setRoutingRuleEnabled(missing, true) }
+    }
+}
+
+private let chromeID = "com.google.Chrome"

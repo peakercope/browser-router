@@ -11,7 +11,7 @@ private func detection(_ host: String) -> CapturedDetection {
         resolution: .identified(
             SourceApplication(bundleIdentifier: "a.b", name: "A", bundlePath: "/Applications/A.app", matchedPID: 42),
             method: .senderIsApplication, confidence: .high),
-        matchedRuleSource: "a.b", reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
+        matchedRule: .app(position: 1, sourceBundleIdentifier: "a.b"), reason: "rule", intendedBrowserIdentifier: "com.microsoft.edgemac")
 }
 
 @Suite("DetectionCapture")
@@ -73,5 +73,17 @@ struct DetectionCaptureTests {
         capture.arm()
         capture.arm()
         #expect(capture.state == .armed)
+    }
+}
+
+@Suite("MatchedRule")
+struct MatchedRuleTests {
+    @Test(arguments: [
+        (MatchedRule.app(position: 1, sourceBundleIdentifier: "a.b"), 1),
+        (MatchedRule.domain(position: 2, domain: "example.com"), 2),
+        (MatchedRule.appAndDomain(position: 3, sourceBundleIdentifier: "a.b", domain: "example.com"), 3),
+    ])
+    func everyKindHasItsPositionInTheList(rule: MatchedRule, position: Int) {
+        #expect(rule.position == position)
     }
 }

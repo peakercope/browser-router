@@ -2,7 +2,7 @@ import RouterCore
 import SettingsSupport
 import SwiftUI
 
-/// Diagnostics tab: status, Test Source Detection, recent events and
+/// Diagnostics tab: status, Test Source Detection, Test Rules, recent events and
 /// Copy Diagnostic Report. Same `Form` + `Table` as the other tabs; binds only to `DiagnosticsModel`.
 struct DiagnosticsView: View {
     @ObservedObject var model: DiagnosticsModel
@@ -63,6 +63,17 @@ struct DiagnosticsView: View {
                 }
             } header: { Text("Test Source Detection") }
 
+            if model.ruleTester != nil {
+                Section {
+                    HStack {
+                        Text("Pick an app and enter a URL to see which browser would open it, and why. The URL isn't kept.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Test Rules…") { model.showRuleTester() }
+                    }
+                } header: { Text("Test Rules") }
+            }
+
             Section {
                 if model.eventRows.isEmpty {
                     Text("No links routed in this session yet.")
@@ -91,5 +102,10 @@ struct DiagnosticsView: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $model.isRuleTesterPresented, onDismiss: { model.closeRuleTester() }) {
+            if let tester = model.ruleTester {
+                RuleTesterSheet(tester: tester, close: { model.closeRuleTester() })
+            }
+        }
     }
 }

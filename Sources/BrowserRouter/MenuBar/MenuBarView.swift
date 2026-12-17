@@ -28,7 +28,6 @@ struct MenuBarView: View {
 
         rulesMenu
         recentMenu
-        browsersMenu
 
         ForEach(problemMessages, id: \.self) { message in
             Text("⚠ \(message)")
@@ -67,13 +66,14 @@ struct MenuBarView: View {
         return messages
     }
 
-    /// Each item opens the Rules tab with that rule selected.
+    /// The rules in the Rules table's order. Each item opens the Rules tab with that rule selected.
     private var rulesMenu: some View {
         Menu("Rules") {
-            if state.configuration.rules.isEmpty {
+            let rules = RuleOrder.sorted(state.configuration.routingRules) { state.displayName(forBundleIdentifier: $0) }
+            if rules.isEmpty {
                 Button("No rules — Add Rule…") { showSettings { settings.showAddRule() } }
             }
-            ForEach(state.configuration.rules) { rule in
+            ForEach(rules) { rule in
                 Button(ruleLabel(rule)) { showSettings { settings.showRule(rule.id) } }
             }
             Divider()
@@ -81,12 +81,16 @@ struct MenuBarView: View {
         }
     }
 
-    private func ruleLabel(_ rule: RoutingRule) -> String {
+    /// `✓ Slack · github.com → Google Chrome`, `✓ gist.github.com → Brave`, `✓ Slack → Firefox`: the
+    /// app's name and the site as stored, whichever the rule has.
+    private func ruleLabel(_ rule: Rule) -> String {
         let mark = !state.isInstalled(rule.targetBrowserIdentifier) ? "⚠" : (rule.isEnabled ? "✓" : "–")
-        let source = rule.sourceBundleIdentifier.isEmpty ? "(no source)" : state.name(forBundleIdentifier: rule.sourceBundleIdentifier)
+        let source = rule.sourceBundleIdentifier.map { $0.isEmpty ? "(no source)" : state.name(forBundleIdentifier: $0) }
+        let site = rule.domain.map { $0.isEmpty ? "(no domain)" : $0 }
+        let from = [source, site].compactMap { $0 }.joined(separator: " · ")
         let target = rule.targetBrowserIdentifier.isEmpty ? "(no target)" : state.name(forBundleIdentifier: rule.targetBrowserIdentifier)
         let disabled = rule.isEnabled ? "" : "  (disabled)"
-        return "\(mark) \(source) → \(target)\(disabled)"
+        return "\(mark) \(from.isEmpty ? "Any app · Any website" : from) → \(target)\(disabled)"
     }
 
     private var recentMenu: some View {
@@ -96,7 +100,23 @@ struct MenuBarView: View {
             }
             // The log keeps 50 events for Diagnostics; the menu shows the newest 20, as before.
             ForEach(state.eventLog.events.prefix(20)) { event in
-                Text(Self.label(for: event))
+                recentEntry(event)
+            }
+        }
+    }
+
+    /// An entry with New/Edit Rule items is a submenu under the same label; any other stays a text line.
+    @ViewBuilder
+    private func recentEntry(_ event: RoutingEvent) -> some View {
+        let shortcuts = RecentRuleShortcuts.items(
+            for: event, configuration: state.configuration, routerBundleIdentifier: AppIdentity.bundleIdentifier)
+        if shortcuts.isEmpty {
+            Text(Self.label(for: event))
+        } else {
+            Menu(Self.label(for: event)) {
+                ForEach(shortcuts) { shortcut in
+                    Button(shortcut.title) { showSettings { settings.openRecentShortcut(shortcut.action) } }
+                }
             }
         }
     }
@@ -112,21 +132,6 @@ struct MenuBarView: View {
             return "\(time)  \(event.outcome.summary)"
         default:
             return "\(time)  \(source) → \(event.browserName ?? "?")  [\(event.outcome.summary)]  \(hosts)"
-        }
-    }
-
-    /// Discovered browsers, so users can find bundle IDs for config.json. Click copies the ID.
-    private var browsersMenu: some View {
-        Menu("Browsers") {
-            ForEach(state.browsers) { browser in
-                Button("\(browser.name) — \(browser.bundleIdentifier)") {
-                    state.copyToPasteboard(browser.bundleIdentifier)
-                }
-            }
-            if !state.browsers.isEmpty {
-                Divider()
-                Text("Click a browser to copy its bundle ID")
-            }
         }
     }
 }

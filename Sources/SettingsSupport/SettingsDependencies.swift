@@ -23,10 +23,15 @@ extension RuleEditError {
         case .emptySource: "Choose an application"
         case .emptyTarget: "Choose a browser"
         case let .invalidBundleIdentifier(value): "“\(value)” isn't a valid bundle identifier"
-        case .duplicateSource: "A rule for this application already exists"
         case .targetIsRouter: "Browser Router can't open links itself; choose another browser"
         case .sourceIsRouter: "Browser Router can't be a rule's source application"
         case .ruleNotFound: "That rule no longer exists; the configuration file was changed"
+        case .emptyDomain: "Enter a domain"
+        case .invalidDomain:
+            "Enter a domain like example.com. Subdomains are included, so leave out *., https://, the path and the port."
+        case .duplicateDomain: "A rule for this domain already exists"
+        case .noCondition: "Choose an app or enter a site"
+        case .duplicateRule: "A rule for this app and site already exists"
         }
     }
 }

@@ -75,8 +75,11 @@ rm -rf "$E2E" && mkdir -p "$E2E"
 : > "$E2E/recorder-A.log"; : > "$E2E/recorder-B.log"
 
 rule() { print -rn -- "{\"sourceBundleIdentifier\":\"$1\",\"targetBrowserIdentifier\":\"$2\",\"isEnabled\":${3:-true}}"; }
-write_config() { # <routingEnabled> <rules json>   (notifications off: no permission prompt in automated runs)
-  print -r -- "{\"schemaVersion\":1,\"routingEnabled\":$1,\"fallbackBrowserIdentifier\":\"$B\",\"matchAncestorApplications\":false,\"showNotificationsOnRoutingErrors\":false,\"rules\":[$2]}" > "$CONFIG.e2e.tmp"
+domain_rule() { print -rn -- "{\"domain\":\"$1\",\"targetBrowserIdentifier\":\"$2\",\"isEnabled\":${3:-true}}"; }
+app_domain_rule() { print -rn -- "{\"sourceBundleIdentifier\":\"$1\",\"domain\":\"$2\",\"targetBrowserIdentifier\":\"$3\",\"isEnabled\":${4:-true}}"; }
+write_config() { # <routingEnabled> [<rule json>...]   (empty arguments are skipped; notifications off: no permission prompt in automated runs)
+  local enabled=$1; shift
+  print -r -- "{\"schemaVersion\":2,\"routingEnabled\":$enabled,\"fallbackBrowserIdentifier\":\"$B\",\"matchAncestorApplications\":false,\"showNotificationsOnRoutingErrors\":false,\"routingRules\":[${(j:,:)${@:#}}]}" > "$CONFIG.e2e.tmp"
   mv -f "$CONFIG.e2e.tmp" "$CONFIG"
   sleep 1   # watcher debounce is 0.25 s
 }
@@ -138,6 +141,18 @@ check() { # <case> <line> <expected recorder> <expected logged source> <start>
     report PASS "$1" "→ $got, source=$source"
   else
     report FAIL "$1" "expected $3/source=$4, got ${got}/source=${source:-none}"
+  fi
+}
+# Like check, plus the logged reason. An empty expected source skips the source check.
+check_with_reason() { # <case> <line> <expected recorder> <expected logged source or ""> <expected reason> <start>
+  local got source reason
+  got=$(wait_for "$2" "$3")
+  source=$(logged_source_since "$6")
+  reason=$(logged_reason_since "$6")
+  if [[ $got == "$3" && ( -z $4 || $source == "$4" ) && $reason == "$5" ]]; then
+    report PASS "$1" "→ $got, source=${source:-none}, reason=$reason"
+  else
+    report FAIL "$1" "expected $3/source=${4:-any}/reason=$5, got ${got}/source=${source:-none}/reason=${reason:-none}"
   fi
 }
 now() { date '+%Y-%m-%d %H:%M:%S'; }
@@ -234,6 +249,66 @@ else
   report FAIL "soak: 200 URLs → A" \
     "at A=$SOAK_COUNT lost=$SOAK_LOST mangled=$SOAK_EXTRA duplicated=$SOAK_DUP at B=$SOAK_B"
 fi
+
+# Rules with a site for the test host e2e.example (before case 10, which may quit the router).
+# E1. Live sender without an app rule + domain rule → A.
+write_config true "" "$(domain_rule e2e.example $A)"
+U=$(test_url domain-no-app-rule); T=$(now)
+"$SENDER" explicit "$U" --linger 4 >/dev/null & SP=$!
+check_with_reason "E1 domain rule, no app rule → A" "$U" A "$SENDER_ID" "domain rule" "$T"; wait $SP
+
+# E2. App rule → B and domain rule → A: the domain rule wins.
+write_config true "$(rule $SENDER_ID $B)" "$(domain_rule e2e.example $A)"
+U=$(test_url domain-beats-app-rule); T=$(now)
+"$SENDER" explicit "$U" --linger 4 >/dev/null & SP=$!
+check_with_reason "E2 domain rule beats app rule → A" "$U" A "$SENDER_ID" "domain rule" "$T"; wait $SP
+
+# E3. Short-lived sender (/usr/bin/open exits before resolution) + domain rule → A. Its source is
+#     timing-dependent (unknown, or a parent-process match), so only the recorder and reason are checked.
+write_config true "$(rule $SENDER_ID $B)" "$(domain_rule e2e.example $A)"
+U=$(test_url domain-unknown-sender); T=$(now)
+/usr/bin/open -a "$ROUTER_APP" "$U"
+check_with_reason "E3 domain rule, unknown sender → A" "$U" A "" "domain rule" "$T"
+
+# E4. Subdomain host + parent-domain rule → A.
+write_config true "" "$(domain_rule e2e.example $A)"
+U="https://meet.e2e.example/domain-subdomain?q=1&x=%20y&u=%C3%BC&empty=#frag/x?y=1"; T=$(now)
+"$SENDER" explicit "$U" --linger 4 >/dev/null & SP=$!
+check_with_reason "E4 subdomain + parent rule → A" "$U" A "$SENDER_ID" "domain rule" "$T"; wait $SP
+
+# E5. Disabled domain rule → the app rule (B) applies.
+write_config true "$(rule $SENDER_ID $B)" "$(domain_rule e2e.example $A false)"
+U=$(test_url domain-rule-disabled); T=$(now)
+"$SENDER" explicit "$U" --linger 4 >/dev/null & SP=$!
+check_with_reason "E5 domain rule disabled → B (app rule)" "$U" B "$SENDER_ID" "rule" "$T"; wait $SP
+
+# E6. Routing off → fallback B, whatever the domain rule.
+write_config false "$(rule $SENDER_ID $A)" "$(domain_rule e2e.example $A)"
+U=$(test_url domain-routing-off); T=$(now)
+"$SENDER" explicit "$U" --linger 4 >/dev/null & SP=$!
+check_with_reason "E6 routing off → B (fallback)" "$U" B "$SENDER_ID" "routing disabled" "$T"; wait $SP
+
+# Rules for an app and a site. In each case the rule that must lose comes first in the file.
+# E7. Site rule → B, then a rule for the sender and the same site → A: the app and site rule wins.
+write_config true "$(domain_rule e2e.example $B)" "$(app_domain_rule $SENDER_ID e2e.example $A)"
+U=$(test_url app-and-site-beats-site); T=$(now)
+"$SENDER" explicit "$U" --linger 4 >/dev/null & SP=$!
+check_with_reason "E7 app and site beats site → A" "$U" A "$SENDER_ID" "app and domain rule" "$T"; wait $SP
+
+# E8. Rule for the sender and e2e.example → B, then a site rule for the longer meet.e2e.example → A:
+#     the longer site wins.
+write_config true "$(app_domain_rule $SENDER_ID e2e.example $B)" "$(domain_rule meet.e2e.example $A)"
+U="https://meet.e2e.example/longer-site-beats-app-and-site?q=1&x=%20y&u=%C3%BC&empty=#frag/x?y=1"; T=$(now)
+"$SENDER" explicit "$U" --linger 4 >/dev/null & SP=$!
+check_with_reason "E8 longer site beats app and site → A" "$U" A "$SENDER_ID" "domain rule" "$T"; wait $SP
+
+# E9. Rule for the sender and the site → B, then the site rule → A, sent by /usr/bin/open, which exits
+#     before resolution: the app and site rule doesn't apply, the site rule does. The source is
+#     timing-dependent (unknown, or a parent-process match), so only the recorder and reason are checked.
+write_config true "$(app_domain_rule $SENDER_ID e2e.example $B)" "$(domain_rule e2e.example $A)"
+U=$(test_url app-and-site-unknown-sender); T=$(now)
+/usr/bin/open -a "$ROUTER_APP" "$U"
+check_with_reason "E9 app and site, unknown sender → A" "$U" A "" "domain rule" "$T"
 
 # 10. Target not installed → failure prompt; the link must reach neither recorder (never rerouted).
 write_config true "$(rule $SENDER_ID com.example.not-installed)"

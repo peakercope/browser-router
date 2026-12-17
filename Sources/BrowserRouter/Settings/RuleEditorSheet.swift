@@ -1,8 +1,8 @@
 import SettingsSupport
 import SwiftUI
 
-/// Add/Edit Rule sheet: pick the source from the scanned list, Choose…, or a typed
-/// bundle ID; pick the target from discovered browsers or Other….
+/// Add/Edit Rule sheet. From: Any app, or App: from the scanned list, Choose… or a typed bundle ID.
+/// Links to: Any website, or a site. Open it in: a discovered browser or Other….
 struct RuleEditorSheet: View {
     @ObservedObject var editor: RuleEditorModel
     let dismiss: () -> Void
@@ -15,55 +15,77 @@ struct RuleEditorSheet: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(editor.title).font(.headline)
 
-            Text("When a link is opened from:")
-            TextField("Search apps", text: $editor.searchText)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Search applications")
+            Picker("From:", selection: $editor.isAnyApp) {
+                Text("Any app").tag(true)
+                Text("App:").tag(false)
+            }
+            .pickerStyle(.radioGroup)
 
-            List(editor.filteredApps, selection: $editor.selectedSource) { app in
-                HStack(spacing: 6) {
-                    AppIconView(url: app.url)
-                    Text(app.name)
-                    Spacer()
-                    if app.isRunning {
-                        Text("running").font(.caption).foregroundStyle(.secondary)
+            // The app choices, like the site field, only count with App: chosen.
+            VStack(alignment: .leading, spacing: 10) {
+                TextField("Search apps", text: $editor.searchText)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Search applications")
+
+                List(editor.filteredApps, selection: $editor.selectedSource) { app in
+                    HStack(spacing: 6) {
+                        AppIconView(url: app.url)
+                        Text(app.name)
+                        Spacer()
+                        if app.isRunning {
+                            Text("running").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .help(app.bundleIdentifier)
+                    .accessibilityElement(children: .combine)
+                    .tag(app.id)
+                }
+                .frame(height: 200)
+                .overlay {
+                    if editor.isScanning {
+                        ProgressView("Looking for apps…")
                     }
                 }
-                .help(app.bundleIdentifier)
-                .accessibilityElement(children: .combine)
-                .tag(app.id)
-            }
-            .frame(height: 200)
-            .overlay {
-                if editor.isScanning {
-                    ProgressView("Looking for apps…")
+                .accessibilityLabel("Applications")
+
+                if !editor.isAnyApp, !editor.sourceBundleIdentifier.isEmpty, editor.selectedSource == nil {
+                    Text("Selected: \(editor.sourceDisplayName)")
+                        .font(.caption)
                 }
-            }
-            .accessibilityLabel("Applications")
 
-            if !editor.sourceBundleIdentifier.isEmpty, editor.selectedSource == nil {
-                Text("Selected: \(editor.sourceDisplayName)")
-                    .font(.caption)
-            }
-
-            HStack {
-                Button("Choose App…") {
-                    if let url = ApplicationChooser.chooseApplication(prompt: "Choose") {
-                        editor.chooseSource(applicationAt: url)
-                    }
-                }
-                Button("Enter Bundle ID…") { editor.isEnteringBundleID = true }
-            }
-
-            if editor.isEnteringBundleID {
                 HStack {
-                    TextField("Bundle ID, e.g. com.hnc.Discord", text: $editor.manualBundleID)
-                        .textFieldStyle(.roundedBorder)
-                        .onSubmit { editor.applyManualBundleID() }
-                        .accessibilityLabel("Source bundle identifier")
-                    Button("Use") { editor.applyManualBundleID() }
+                    Button("Choose App…") {
+                        if let url = ApplicationChooser.chooseApplication(prompt: "Choose") {
+                            editor.chooseSource(applicationAt: url)
+                        }
+                    }
+                    Button("Enter Bundle ID…") { editor.isEnteringBundleID = true }
+                }
+
+                if editor.isEnteringBundleID {
+                    HStack {
+                        TextField("Bundle ID, e.g. com.hnc.Discord", text: $editor.manualBundleID)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit { editor.applyManualBundleID() }
+                            .accessibilityLabel("Source bundle identifier")
+                        Button("Use") { editor.applyManualBundleID() }
+                    }
                 }
             }
+            .disabled(editor.isAnyApp)
+
+            Picker("Links to:", selection: $editor.isAnyWebsite) {
+                Text("Any website").tag(true)
+                Text("Site:").tag(false)
+            }
+            .pickerStyle(.radioGroup)
+            TextField("example.com", text: $editor.site)
+                .textFieldStyle(.roundedBorder)
+                .disabled(editor.isAnyWebsite)
+                .accessibilityLabel("Site")
+            Text("Includes subdomains, such as meet.example.com")
+                .font(.caption)
+                .foregroundStyle(.secondary)
 
             Picker("Open it in:", selection: Binding(
                 get: { editor.target.lowercased() },
@@ -84,6 +106,7 @@ struct RuleEditorSheet: View {
                         .foregroundStyle(.yellow)
                         .accessibilityHidden(true)
                     Text(message)
+                        .fixedSize(horizontal: false, vertical: true)
                     if editor.duplicateRuleID != nil {
                         Button("Edit Existing") { editor.editExisting() }
                     }
